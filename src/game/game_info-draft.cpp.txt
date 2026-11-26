@@ -1,0 +1,23 @@
+// DRAFT — app::kGame for USM, adapted from Black-Android's src/common/game_info.cpp.
+// This is a draft, not a compilable drop-in: Black's Options/Menu/translation types
+// (game::Options, kLanguages, BootLanguage, input::LoadBindings, audio::SetOutputMode)
+// must be trimmed to USM's option set first. Do NOT copy Black's option list:
+// Black options like reload_blur, bloom, weapons/cheats, aimbot, esp, unlock_black_ops
+// are Black-specific and meaningless for USM.
+//
+// Intended values (verified from the XBE audit, 26 Oct 2026):
+//   title / short_title / name : "Ultimate Spider-Man"
+//   log                         : "usm"
+//   settings                    : "usm.toml"  (NOT black.toml)
+//   images                      : {{"default.xbe", "Ultimate Spider-Man"}}
+//   missing message             : Put the game in the UltimateSpiderMan folder on the phone's storage:
+//                                 its disc image (.iso), or default.xbe with the data folder beside it.
+//                                 (ISO root, verified: default.xbe + data/ ; data/ contains movies/, packs/,
+//                                  sound/, game.ini)
+//   package id (app/build.gradle): must change from com.racas.black to a new USM id.
+//   folder on storage (BlackActivity): "Black" -> "UltimateSpiderMan".
+//
+// Pad/Rumble: keep Black's structure (port 0 = touch/keyboard/mouse, menu open = no input),
+// but rebind the touch buttons to USM actions only after the Xbox control layout is verified.
+// Gyro: Black uses gyro for FPS aiming; for USM (third-person swing/combat) gyro is NOT
+// automatically a feature — decide from gameplay testing, do not copy it blindly.
