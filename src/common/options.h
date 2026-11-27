@@ -49,17 +49,19 @@ struct Options {
     float right_sensitivity = 1.0f;
     uint32_t audio_output = 0;  // audio::kOutputAuto, kOutputStereo, kOutputSurround or kOutputMono
     std::string language = "int";  // one of kLanguages
-    bool infinite_ammo = false;  // cheat: the player's magazine and reserve never go down
-    uint32_t rapid_fire = 0;  // cheat: times the player's rate of fire, 1 the game's
-    bool no_recoil = false;  // cheat: the player's shots do not kick the view
-    uint32_t game_speed = 100;  // cheat: percent of the game's speed, menus and films keep theirs
-    bool god_mode = false;  // cheat: no hit takes the player's health
-    bool one_hit_kill = false;  // cheat: any hit of the player's bullets kills
-    bool infinite_grenades = false;  // cheat: throwing a grenade keeps the count
-    bool unlock_levels = false;  // cheat: every mission open on every difficulty, the save is left as it is
-    bool unlock_black_ops = false;  // cheat: Black Ops open on the missions open on another difficulty, the same
-    bool esp = false;  // cheat: a line from the bottom of the screen and a box to each living enemy
-    bool aimbot = false;  // cheat: aiming in turns the view to the body of the enemy nearest the crosshair
+    // Inert legacy template fields. Not config options, UI controls or runtime cheats.
+    // Kept for source compatibility; no USM hook may read these unsynchronized values.
+    bool infinite_ammo = false;
+    uint32_t rapid_fire = 0;
+    bool no_recoil = false;
+    uint32_t game_speed = 100;
+    bool god_mode = false;
+    bool one_hit_kill = false;
+    bool infinite_grenades = false;
+    bool unlock_levels = false;
+    bool unlock_black_ops = false;
+    bool esp = false;
+    bool aimbot = false;
     std::map<std::string, std::string> keys;  // action id to key names, absent is the default
 };
 Options& Opt();

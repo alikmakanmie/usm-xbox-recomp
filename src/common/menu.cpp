@@ -19,12 +19,12 @@
 #include "app/app.h"
 #include "audio/output.h"
 #include "common/keys.h"
+#include "common/cheat_state.h"
 #include "common/menu.h"
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
 #include "common/settings_bridge.h"
 #include "common/translations.h"
-#include "game/weapons.h"
 
 // native/gyro.cpp: aiming by turning the phone
 namespace gyro {
@@ -247,10 +247,9 @@ void Changed() {
 enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlur, kSkipIntros, kSensitivity,
              kInvertMouse, kWalkSpeed, kFov, kViewmodelFov, kHoldAim, kDrawDistance, kAudioOutput, kLanguage,
              kFmvScale, kGyro, kGyroSensitivity, kTouchLayout, kTouchOpacity, kTouchSize, kTouchEdit,
-             kInfiniteAmmo, kRapidFire, kNoRecoil, kGameSpeed, kGodMode, kOneHitKill, kInfiniteGrenades,
              kCheckUpdates, kTouchSensitivity, kLeftDeadzone, kRightDeadzone, kLeftSensitivity, kRightSensitivity,
-             kScreenFilter, kGyroInvertX, kGyroInvertY, kUnlockLevels, kUnlockBlackOps, kTouchSkin, kCredit, kBloom,
-             kFog, kAntiAliasing, kHdr, kEsp, kAimbot, kTouchStick, kDynamicRes, kDynamicTarget, kDynamicMin,
+             kScreenFilter, kGyroInvertX, kGyroInvertY, kTouchSkin, kCredit, kBloom,
+             kFog, kAntiAliasing, kHdr, kTouchStick, kDynamicRes, kDynamicTarget, kDynamicMin,
              kDynamicMax, kDynamicHold };
 
 using rows::Kind;
@@ -300,23 +299,9 @@ constexpr Row kGeneralRows[] = {
     {Kind::Value, kCheckUpdates, "CHECK FOR UPDATES"},
 };
 
-// a page of its own, apart from the recomp's settings
-constexpr Row kCheatRows[] = {
-    {Kind::Heading, -1, "WEAPONS"},
-    {Kind::Value, kInfiniteAmmo, "INFINITE AMMO"},
-    {Kind::Value, kInfiniteGrenades, "INFINITE GRENADES"},
-    {Kind::Value, kRapidFire, "RAPID FIRE"},
-    {Kind::Value, kNoRecoil, "NO RECOIL"},
-    {Kind::Heading, -1, "PLAYER"},
-    {Kind::Value, kGodMode, "GOD MODE"},
-    {Kind::Value, kOneHitKill, "ONE-HIT KILL"},
-    {Kind::Value, kEsp, "ESP LINES"},
-    {Kind::Value, kAimbot, "AIMBOT (WHILE AIMING IN)"},  // esp.cpp turns the view only at a zoom above 1
-    {Kind::Heading, -1, "GAME"},
-    {Kind::Value, kGameSpeed, "GAME SPEED"},
-    {Kind::Value, kUnlockLevels, "UNLOCK ALL MISSIONS"},
-    {Kind::Value, kUnlockBlackOps, "UNLOCK BLACK OPS"},
-};
+// No legacy Black rows: only runtime-verified USM features may be published.
+constexpr std::array<Row, 0> kCheatRows{};
+static_assert(kCheatRows.size() == cheats::kRuntimeVerified.size());
 
 // the title menu's CREDITS page: who and what, and the links, which open in the browser. Its rows take no step; a
 // row's id is kCredit and its place in kCredits
@@ -386,15 +371,6 @@ bool* ToggleFlag(Settings& s, int id) {
         case kSkipIntros: return &o.skip_intros;
         case kInvertMouse: return &o.invert_mouse;
         case kHoldAim: return &o.hold_aim;
-        case kInfiniteAmmo: return &o.infinite_ammo;
-        case kNoRecoil: return &o.no_recoil;
-        case kGodMode: return &o.god_mode;
-        case kOneHitKill: return &o.one_hit_kill;
-        case kInfiniteGrenades: return &o.infinite_grenades;
-        case kUnlockLevels: return &o.unlock_levels;
-        case kUnlockBlackOps: return &o.unlock_black_ops;
-        case kEsp: return &o.esp;
-        case kAimbot: return &o.aimbot;
         case kDynamicRes: return &o.dynamic_resolution;
         default: return nullptr;
     }
@@ -485,26 +461,6 @@ bool StepGraphicsRow(int id, int step, Settings& s, char (&text)[64]) {
             return true;
         case kDrawDistance:
             std::snprintf(text, sizeof(text), "%s", kDistanceNames[StepTable(kDistances, o.draw_distance, step)]);
-            return true;
-        default:
-            return false;
-    }
-}
-
-// the cheat rows that are no ON / OFF, stepped first; false for another row
-bool StepCheatRow(int id, int step, char (&text)[64]) {
-    game::Options& o = game::Opt();
-    switch (id) {
-        case kRapidFire:
-            // off, then 2 to 4 times the rate
-            if (step) o.rapid_fire = uint32_t(StepRange(int(o.rapid_fire), 1, 4, 1, step));
-            if (o.rapid_fire <= 1) std::snprintf(text, sizeof(text), "OFF");
-            else std::snprintf(text, sizeof(text), "%uX", o.rapid_fire);
-            return true;
-        case kGameSpeed:
-            // 25% to 200% in steps of 25
-            if (step) o.game_speed = uint32_t(StepRange(int(o.game_speed), 25, 200, 25, step));
-            std::snprintf(text, sizeof(text), o.game_speed == 100 ? "%u%% (DEFAULT)" : "%u%%", o.game_speed);
             return true;
         default:
             return false;
@@ -631,8 +587,7 @@ std::string RowText(int id, int step, Settings& s = Get()) {
     if (bool* on = ToggleFlag(s, id)) {
         Flip(*on, step);
         std::snprintf(text, sizeof(text), "%s", OnOff(*on));
-    } else if (!StepDisplayRow(id, step, s, text) && !StepGraphicsRow(id, step, s, text) &&
-               !StepCheatRow(id, step, text)) {
+    } else if (!StepDisplayRow(id, step, s, text) && !StepGraphicsRow(id, step, s, text)) {
         StepInputRow(id, step, text);
     }
     if (step && &s == &Get()) Changed();
@@ -657,19 +612,7 @@ constexpr int kCreditsPage = 5;
 void RestoreDefaults(int page) {
     game::Options& o = game::Opt();
     if (page == kCheatsPage) {
-        game::Options none;
-        o.infinite_ammo = none.infinite_ammo;
-        o.rapid_fire = none.rapid_fire;
-        o.no_recoil = none.no_recoil;
-        o.game_speed = none.game_speed;
-        o.god_mode = none.god_mode;
-        o.one_hit_kill = none.one_hit_kill;
-        o.infinite_grenades = none.infinite_grenades;
-        o.unlock_levels = none.unlock_levels;
-        o.unlock_black_ops = none.unlock_black_ops;
-        o.esp = none.esp;
-        o.aimbot = none.aimbot;
-        Changed();
+        cheats::DisableAll();
         return;
     }
     if (page == kKeyboardPage) {
@@ -812,7 +755,7 @@ void DrawList(const Row* list, size_t count) {
 }
 
 // the touch controls page ends with the sticks', which the game's options show on its control setup page
-void DrawRows(int page) {
+[[maybe_unused]] void DrawRows(int page) {
     size_t count = 0;
     const Row* list = rows::Page(page, &count);
     DrawList(list, count);
@@ -821,38 +764,14 @@ void DrawRows(int page) {
     DrawList(kControllerRows, std::size(kControllerRows));
 }
 
-// under the cheats, the level's weapons as buttons (weapons.cpp: any weapon in any level); the one given goes in the
-// slot not in hand and the game switches to it
-void DrawWeapons() {
-    weapons::View v = weapons::Current();
-    Section("GIVE A WEAPON");
-    if (!v.in_level) {
-        ImGui::PushStyleColor(ImGuiCol_Text, kDim);
-        ImGui::TextWrapped("%s", Ui("Start or continue a level to choose its weapons.", false).c_str());
-        ImGui::PopStyleColor();
-        return;
-    }
-    constexpr int kColumns = 3;
-    float gap = ImGui::GetStyle().ItemSpacing.x;
-    float w = (ImGui::GetContentRegionAvail().x - gap * (kColumns - 1)) / kColumns;
-    for (size_t i = 0; i < v.choices.size(); i++) {
-        const weapons::Choice& c = v.choices[i];
-        if (i % kColumns) ImGui::SameLine();
-        ImGui::PushID(c.type);
-        if (c.held) ImGui::PushStyleColor(ImGuiCol_Text, kHeading);  // in one of the two slots now
-        if (ImGui::Button(c.label.c_str(), ImVec2(w, 0))) weapons::Give(c.type);
-        if (c.held) ImGui::PopStyleColor();
-        ImGui::PopID();
-    }
-    Section("AMMUNITION");
-    if (ImGui::Button(Ui("FILL AMMUNITION").c_str(), ImVec2(w, 0))) weapons::FillAmmo();
-    if (!v.status.empty()) {
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, kDim);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(v.status.c_str());
-        ImGui::PopStyleColor();
-    }
+void DrawCheats() {
+    Section("CHEATS");
+    ImGui::TextWrapped("Cheats are off by default. Use on a backup save if saving while active.");
+    ImGui::TextUnformatted("Session only: reset on application restart.");
+    if (ImGui::Button("Disable All Cheats")) cheats::DisableAll();
+    ImGui::Separator();
+    // Deliberately no toggles until a candidate passes the runtime publication gate.
+    ImGui::TextWrapped("No runtime-verified cheats available in this build.");
 }
 
 void Defaults() {
@@ -860,8 +779,7 @@ void Defaults() {
     RestoreDefaults(g_page);
 }
 
-// the panel is the cheats alone, the touch button's way to them in play; every other setting is in the game's own
-// options menu
+// The shared in-game settings panel, opened by the gear or F10.
 void DrawTitle(const char* caption) {
     std::string title = Ui(caption);
     float title_pad = (ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(title.c_str()).x) * 0.5f;
@@ -876,7 +794,7 @@ void DrawFooter(float em) {
     const char* hint = "Changes apply live and save automatically.";
     if (g_capture >= 0) hint = "Press a key or mouse button to bind, Escape cancels";
     else if (g_page == kKeyboardPage && g_hovered_box >= 0) hint = "Right click or Delete clears the key";
-    else if (g_page == kCheatsPage) hint = "A weapon replaces the one not in hand, gold names are held";
+    else if (g_page == kCheatsPage) hint = "Cheats are session only. Restart resets all cheats.";
     ImGui::TextUnformatted(Ui(hint, false).c_str());
     ImGui::PopStyleColor();
     float bw = em * 11;
@@ -1024,9 +942,8 @@ void DrawPanel() {
         ImGui::BeginChild("##rows", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
         if (g_page == kCheatsPage) DragScroll(em);
         g_hovered_box = -1;
-        if (g_page == kCheatsPage) DrawRows(g_page);
+        if (g_page == kCheatsPage) DrawCheats();
         else DrawLiveSettings();
-        if (g_page == kCheatsPage) DrawWeapons();
         ImGui::EndChild();
         ImGui::PopStyleVar(3);
         DrawFooter(em);
@@ -1037,14 +954,14 @@ void DrawPanel() {
 }
 
 // the window's display's refresh rate, 0 when unreadable
-uint32_t RefreshRate() {
+[[maybe_unused]] uint32_t RefreshRate() {
     SDL_Window* w = static_cast<SDL_Window*>(Window());
     const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(w ? SDL_GetDisplayForWindow(w) : SDL_GetPrimaryDisplay());
     return m && m->refresh_rate > 1 ? uint32_t(std::lround(m->refresh_rate)) : 0;
 }
 
 // as app::Pace, at this cap
-void PaceAt(uint32_t cap) {
+[[maybe_unused]] void PaceAt(uint32_t cap) {
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
     auto now = clock::now();
@@ -1070,7 +987,7 @@ const rows::Row* rows::Page(int page, size_t* count) {
     }
     if (page == kCheatsPage) {
         *count = std::size(kCheatRows);
-        return kCheatRows;
+        return kCheatRows.data();
     }
     if (page == kCreditsPage) {
         *count = CreditRows().size();

@@ -25,6 +25,7 @@
 #include "xdk/hle.h"
 #include "xdk/layout.h"
 #include "host.h"
+#include "perf_profile.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -533,6 +534,7 @@ HLE_STDCALL(D3D_MakeRequestedSpace, 2) {
 }
 
 HLE_STDCALL(D3DDevice_BlockUntilVerticalBlank, 0) {
+    USM_PERF_SCOPE(Vblank);
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
     return 0;
 }
@@ -747,6 +749,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) { g_cnt_swap++;
         g_frame_last_quad_rt = 0;
     }
     app::PaceFrame();
+    USM_PERF_FRAME(was_gameplay);
     RotateBuffers();
     if (was_gameplay && Dev(kDevRenderTarget)) {
         g_state.rt = SurfaceOf(Dev(kDevRenderTarget));

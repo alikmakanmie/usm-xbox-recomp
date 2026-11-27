@@ -44,6 +44,9 @@ extern "C" double MenuElapsed();
 #include "kernel/memory.h"
 #include "vk_shader.h"
 #include "vk_capture.h"
+#include "perf_profile.h"
+#include "vertex_upload.h"
+#include "draw_command_cache.h"
 
 extern uint32_t g_vulkan_last_draw_status;
 extern uint32_t g_last_d3d_caller_pc;
@@ -710,6 +713,7 @@ constexpr uint32_t kSigSamples = 64;
 constexpr uint32_t kSigSampleBytes = 64;
 
 uint64_t MemSig(uint32_t data, uint32_t total) {
+    USM_PERF_SCOPE(TextureHash);
     const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(data));
     uint64_t sig = Hash(&total, sizeof(total));
     if (total <= kSigWholeMax) return Hash(p, total, sig);
@@ -773,6 +777,7 @@ struct StagePalette {
 };
 
 static inline uint64_t CalcTextureContentHash(uint32_t data, uint32_t total_size, uint32_t fmt, const StagePalette& pal) {
+    USM_PERF_SCOPE(TextureHash);
     if (!data || total_size == 0) return 0;
     const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(data));
     if (!p) return 0;
@@ -1235,6 +1240,7 @@ private:
     void DropFramebuffers(VkImageView v);
     void SetViewport(float x, float y, float w, float h);
     void SetScissor(int32_t x0, int32_t y0, int32_t x1, int32_t y1);
+    void BindPipeline(VkPipeline pipeline, bool preserve_dynamic = false);
     VkDescriptorSet Set(const VkImageView views[4], const VkSampler samplers[4]);
     void BindSet(VkDescriptorSet set, VkDeviceSize vc, VkDeviceSize dc);
 
@@ -1356,6 +1362,7 @@ private:
     bool rendering_ = false;
     Image* rend_color_ = nullptr;
     Image* rend_depth_ = nullptr;
+    DrawCommandCache<VkPipeline> command_cache_;
 
     std::unordered_map<uint64_t, VkShaderModule> modules_;
     std::unordered_map<uint64_t, uint64_t> shader_src_;
@@ -1930,6 +1937,7 @@ bool VulkanBackend::CreateImage(Image& im, VkFormat fmt, uint32_t w, uint32_t h,
 }
 
 bool VulkanBackend::CreateBuffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool host) {
+    USM_PERF_COUNT(BufferCreate);
     b = {};
     VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     ci.size = size;
@@ -1965,6 +1973,8 @@ void VulkanBackend::Destroy(Buffer& b) {
 // bytes in this frame's ring; a big upload gets a buffer of its own, released with the frame. A full ring flushes:
 // callers upload before they begin rendering and bind
 VulkanBackend::Alloc VulkanBackend::Upload(VkDeviceSize size, VkDeviceSize align) {
+    USM_PERF_SCOPE(DynamicUpload);
+    USM_PERF_COUNT(UploadBytes, size);
     if (size > kUploadSize / 4) {
         Buffer b;
         if (!CreateBuffer(b, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
@@ -1978,6 +1988,7 @@ VulkanBackend::Alloc VulkanBackend::Upload(VkDeviceSize size, VkDeviceSize align
     Frame* f = &CurrentFrame();
     VkDeviceSize o = (f->used + align - 1) / align * align;
     if (o + size > kUploadSize) {
+        USM_PERF_COUNT(RingFlush);
         Submit(true, false);
         f = &CurrentFrame();
         o = 0;
@@ -2000,6 +2011,7 @@ void VulkanBackend::Begin() {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(Cb(), &bi);
+    command_cache_.Reset();
     rendering_ = false;
     rend_color_ = rend_depth_ = nullptr;
 }
@@ -2042,6 +2054,7 @@ VkFence VulkanBackend::SubmitFence(uint64_t value) {
 }
 
 void VulkanBackend::WaitValue(uint64_t v) {
+    USM_PERF_SCOPE(GpuWait);
     if (!v || Completed() >= v) return;
     if (!timeline_ok_) {
         // the lock is held through the wait so no fence is reset under it; the GPU needs no thread to get there
@@ -2277,18 +2290,38 @@ void VulkanBackend::DropFramebuffers(VkImageView v) {
 
 // in the D3D convention, y down from the top: a negative height turns Vulkan's clip space the same way up
 void VulkanBackend::SetViewport(float x, float y, float w, float h) {
+    if (!command_cache_.viewport.Update({x, y, w, h})) {
+        USM_PERF_COUNT(StateSkipped);
+        return;
+    }
+    USM_PERF_COUNT(StateEmitted);
     VkViewport vp{x, y + h, w, -h, 0, 1};
     vkCmdSetViewport(Cb(), 0, 1, &vp);
 }
 
 void VulkanBackend::SetScissor(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     VkRect2D r{{std::max(x0, 0), std::max(y0, 0)}, {uint32_t(std::max(x1 - std::max(x0, 0), 0)), uint32_t(std::max(y1 - std::max(y0, 0), 0))}};
+    if (!command_cache_.scissor.Update({r.offset.x, r.offset.y, int32_t(r.extent.width), int32_t(r.extent.height)})) {
+        USM_PERF_COUNT(StateSkipped);
+        return;
+    }
+    USM_PERF_COUNT(StateEmitted);
     vkCmdSetScissor(Cb(), 0, 1, &r);
+}
+
+void VulkanBackend::BindPipeline(VkPipeline pipeline, bool preserve_dynamic) {
+    if (!command_cache_.Bind(pipeline, preserve_dynamic)) {
+        USM_PERF_COUNT(StateSkipped);
+        return;
+    }
+    USM_PERF_COUNT(StateEmitted);
+    vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 }
 
 // the draw's descriptor set: the ring at b0 and b1 (offsets bound with it), the views and samplers; one per
 // combination a frame
 VkDescriptorSet VulkanBackend::Set(const VkImageView views[4], const VkSampler samplers[4]) {
+    USM_PERF_SCOPE(Descriptor);
     Frame& f = CurrentFrame();
     VkImageView eff_views[4];
     VkSampler eff_samplers[4];
@@ -2347,6 +2380,7 @@ VkDescriptorSet VulkanBackend::Set(const VkImageView views[4], const VkSampler s
         }
     }
     vkUpdateDescriptorSets(dev_, vkshader::kBindings, w, 0, nullptr);
+    USM_PERF_COUNT(DescriptorUpdate);
     f.sets[key] = set;
     return set;
 }
@@ -2359,6 +2393,7 @@ void VulkanBackend::BindSet(VkDescriptorSet set, VkDeviceSize vc, VkDeviceSize d
 // ---- shaders and pipelines
 
 VkShaderModule VulkanBackend::Module(const std::string& src, const char* entry, vkshader::Stage stage, uint64_t& hash) {
+    USM_PERF_SCOPE(Shader);
     uint64_t seed = Hash(entry, std::strlen(entry), stage == vkshader::Stage::Vertex ? 1 : 2);
     hash = Hash(src.data(), src.size(), seed);
     if (auto it = modules_.find(hash); it != modules_.end()) return it->second;
@@ -2441,6 +2476,8 @@ VkPipeline VulkanBackend::FullScreenPipeline(const char* hlsl, const char* ps_en
         pi.pColorBlendState = &cb;
         pi.pDynamicState = &dy;
         pi.layout = layout_;
+        USM_PERF_SCOPE(Pipeline);
+        USM_PERF_COUNT(PipelineCreate);
         if (vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
     }
     pipelines_[key] = pipe;
@@ -2537,6 +2574,8 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, VkShaderModule vs, VkS
     pi.pDynamicState = &dy;
     pi.layout = layout_;
     VkPipeline pipe = VK_NULL_HANDLE;
+    USM_PERF_SCOPE(Pipeline);
+    USM_PERF_COUNT(PipelineCreate);
     if (vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &pipe) != VK_SUCCESS) {
         LOGE("vulkan: pipeline creation failed");
         pipe = VK_NULL_HANDLE;
@@ -2717,7 +2756,7 @@ void VulkanBackend::Blit(Image& dst, const VkRect2D& to, Image& src, const float
     VkDescriptorSet set = Set(views, samplers);
     if (!set) return;
     BeginRender(&dst, nullptr);
-    vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    BindPipeline(pipe);
     BindSet(set, cb.off, cb.off);
     SetViewport(float(to.offset.x), float(to.offset.y), float(to.extent.width), float(to.extent.height));
     SetScissor(0, 0, int32_t(dst.w), int32_t(dst.h));
@@ -2760,7 +2799,7 @@ bool VulkanBackend::DepthCopy(const State& s) {
     VkDescriptorSet set = Set(views, samplers);
     if (!set) return false;
     BeginRender(nullptr, &dst.img);
-    vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    BindPipeline(pipe);
     BindSet(set, cb.off, cb.off);
     SetViewport(0, 0, float(dst.w), float(dst.h));
     SetScissor(0, 0, int32_t(dst.w), int32_t(dst.h));
@@ -2813,6 +2852,7 @@ bool VulkanBackend::ReadBack(Image& im, uint32_t w, uint32_t h, std::vector<uint
 // ---- draws
 
 void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh) {
+    USM_PERF_SCOPE(Shader);
     if (auto it = shader_src_.find(sh.vkey); it != shader_src_.end()) {
         sh.vh = it->second;
         sh.vs = modules_[sh.vh];
@@ -2832,6 +2872,7 @@ void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawS
 }
 
 void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool is_3d_draw) {
+    USM_PERF_SCOPE(Shader);
     uint64_t cache_key = sh.pkey ^ kPixelKeySalt;
     if (is_3d_draw) cache_key ^= 0x3D3D3D3Dull;
     if (auto it = shader_src_.find(cache_key); it != shader_src_.end()) {
@@ -2904,6 +2945,9 @@ bool VulkanBackend::CreateTexture(Tex& tx, const TextureDesc& d, const FormatInf
 
 void VulkanBackend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* p,
                                   const uint32_t* colours) {
+    USM_PERF_SCOPE(TextureUpload);
+    USM_PERF_COUNT(TextureUpload);
+    USM_PERF_COUNT(TextureBytes, TotalSize(d));
     Transition(tx.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     uint32_t faces = d.cube ? 6 : 1;
     std::vector<uint8_t> px, decoded;
@@ -2940,6 +2984,7 @@ void VulkanBackend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInf
 
 VkImageView VulkanBackend::BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                             DrawTextures& stages) {
+    USM_PERF_SCOPE(TextureBind);
     TexInfo& info = stages.info[stage];
     StagePalette palette;
     ReadStagePalette(s, stage, d, palette);
@@ -2950,8 +2995,10 @@ VkImageView VulkanBackend::BindGuestTexture(const State& s, int stage, const Tex
     bool same = SameTexture(tx, d);
     if (tx.img.image != VK_NULL_HANDLE && same) {
         g_vk_diag.tex_cache_hits++;
+        USM_PERF_COUNT(TextureHit);
     } else {
         g_vk_diag.tex_cache_misses++;
+        USM_PERF_COUNT(TextureMiss);
     }
 
     uint32_t total_size = TotalSize(d);
@@ -3114,15 +3161,22 @@ static FILE* FrameDump(uint64_t frame) {
 }
 
 void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
+    USM_PERF_SCOPE(Draw);
     FILE* frame_dump = FrameDump(presents_);
     g_vulkan_last_draw_status = 0;
     if (DepthCopy(s)) { g_vulkan_last_draw_status = 10; return; }
     Assembled& a = asm_;
-    if (!Assemble(s, prim, start, count, indices, a)) {
+    bool assembled;
+    {
+        USM_PERF_SCOPE(Assemble);
+        assembled = Assemble(s, prim, start, count, indices, a);
+    }
+    if (!assembled) {
         g_vulkan_last_draw_status = 2;
         return;
     }
 
+    USM_PERF_NAMED_SCOPE(target_scope, RenderTargets);
     // the targets, CPU writes to them first
     Target* rt = s.rt.header ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (s.zs.header && (s.rs[kRsZEnable] || s.rs[kRsStencilEnable])) ? EnsureTarget(s.zs, true) : nullptr;
@@ -3131,6 +3185,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (rt && LatchCpuWrite(*rt)) UploadTarget(*rt, s.rt);
     draw_rt_ = rt;
     draw_ds_ = ds;
+    USM_PERF_END(target_scope);
 
     g_vk_diag.rt_total++;
     if (!draw_rt_ && draw_ds_) g_vk_diag.rt_depth_only++;
@@ -3146,6 +3201,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) { g_vulkan_last_draw_status = 4; return; }
     if (!settings_.bloom && GlowComposite(s, stages)) { g_vulkan_last_draw_status = 5; return; }
     PixelKey pk = MakePixelKey(s, stages.info);
+    USM_PERF_NAMED_SCOPE(classify_scope, DrawClassify);
     if (s.vs_handle == 0x144u) {
         if (s.tss[0][kTssColorOp] <= 1) {
             // Selective override: Backdrop diffuse-only (disable texture sampling)
@@ -3591,6 +3647,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         if (s_fail_pipe++ < 10) LOGE("vulkan: Draw fail !pipe");
         return;
     }
+    USM_PERF_END(classify_scope);
+    USM_PERF_NAMED_SCOPE(geometry_scope, DrawGeometry);
     // everything uploaded before the rendering: a full ring flushes
     VkDeviceSize need = 2 * kUboRange + 1024;
     for (uint32_t i = 0; i < a.buffer_count; i++) need += a.buffers[i].bytes + 16;
@@ -3598,6 +3656,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (need < kUploadSize / 4 && CurrentFrame().used + need > kUploadSize) Submit(true, false);
     GuestExtent size;
     SurfaceSize(draw_rt_ ? s.rt : s.zs, size.w, size.h);
+    USM_PERF_NAMED_SCOPE(constants_scope, GeometryConstants);
     DrawConstants c{};
     FillSurfaceConstants(s, size, c);
     FillFogConstants(s, sh.prog, c);
@@ -3610,6 +3669,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     Alloc vc = Constants(s.vsc.data(), sizeof(s.vsc));
     Alloc dc = Constants(&c, sizeof(c));
     if (!vc.cpu || !dc.cpu) return;
+    USM_PERF_END(constants_scope);
+    USM_PERF_NAMED_SCOPE(vertex_scope, VertexCopy);
     VkBuffer vbufs[16];
     VkDeviceSize voffs[16];
     for (uint32_t i = 0; i < a.buffer_count; i++) {
@@ -3621,16 +3682,11 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             std::memset(v.cpu + b.bytes, 0, 16);
             uint32_t str = b.stride ? b.stride : (i < 16 && s.streams[i].stride ? s.streams[i].stride : 0);
             if (is_3d_draw && str >= 12) {
-                uint8_t* pbase = static_cast<uint8_t*>(v.cpu);
-                uint32_t num_v = b.bytes / str;
-                for (uint32_t vi = 0; vi < num_v; vi++) {
-                    float* ppos = reinterpret_cast<float*>(pbase + vi * str);
-                    if (!std::isfinite(ppos[0]) || std::fabs(ppos[0]) > 20000.0f) ppos[0] = 0.0f;
-                    if (!std::isfinite(ppos[1]) || std::fabs(ppos[1]) > 20000.0f) ppos[1] = 0.0f;
-                    if (!std::isfinite(ppos[2]) || std::fabs(ppos[2]) > 20000.0f) ppos[2] = 0.0f;
-                }
+                USM_PERF_SCOPE(VertexSanitize);
+                SanitizeCopiedPositions(v.cpu, static_cast<const uint8_t*>(b.src), b.bytes, str);
             }
             if (!sh.prog && is_3d_draw && is_skinned_char && str == 32 && b.bytes >= 32) {
+                USM_PERF_SCOPE(VertexSkin);
                 // Target 1 (R36): Exact NV2A microcode-matched Skeletal Skinning + Character Bounding Box Filter
                 constexpr int B_BASE = 17;
                 uint32_t vc = std::min<uint32_t>(a.vertex_count, b.bytes / 32);
@@ -3724,6 +3780,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         vbufs[i] = v.buf;
         voffs[i] = v.off;
     }
+    USM_PERF_END(vertex_scope);
+    USM_PERF_NAMED_SCOPE(index_scope, IndexAudit);
     Alloc ib{};
     if (a.index_count) {
         uint32_t ibytes = a.index_count * (a.index16 ? 2 : 4);
@@ -3777,17 +3835,22 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             g_vk_diag.geo_strips++;
         }
     }
+    USM_PERF_END(index_scope);
+    USM_PERF_NAMED_SCOPE(sampler_scope, Sampler);
     bool clamp = !is_3d_draw && AnyStageWraps(s) && UnitTexcoords(a);
     VkSampler samplers[4];
     for (int i = 0; i < 4; i++) samplers[i] = StageSampler(s, i, stages, clamp);
     VkDescriptorSet set = Set(stages.view, samplers);
     if (!set) return;
+    USM_PERF_END(sampler_scope);
 
+    USM_PERF_END(geometry_scope);
+    USM_PERF_SCOPE(DrawDispatch);
     // the rendering
     BeginRender(draw_rt_ ? &draw_rt_->img : nullptr, draw_ds_ ? &draw_ds_->img : nullptr);
     if (draw_rt_) draw_rt_->drawn = true;
     if (draw_ds_) draw_ds_->drawn = true;
-    vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    BindPipeline(pipe, true);
     BindSet(set, vc.off, dc.off);
     Target& bt = draw_rt_ ? *draw_rt_ : *draw_ds_;
     float W = float(bt.w), H = float(bt.h);
@@ -3889,9 +3952,21 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         std::fflush(frame_dump);
     }
     float bf[4];
+    USM_PERF_COUNT(Draw);
     Color(SimpleState(s, kMBlendColor), bf);
-    vkCmdSetBlendConstants(Cb(), bf);
-    vkCmdSetStencilReference(Cb(), VK_STENCIL_FACE_FRONT_AND_BACK, SimpleState(s, kMStencilRef) & 0xFF);
+    if (command_cache_.blend.Update({bf[0], bf[1], bf[2], bf[3]})) {
+        USM_PERF_COUNT(StateEmitted);
+        vkCmdSetBlendConstants(Cb(), bf);
+    } else {
+        USM_PERF_COUNT(StateSkipped);
+    }
+    uint32_t stencil_ref = SimpleState(s, kMStencilRef) & 0xFF;
+    if (command_cache_.stencil.Update(stencil_ref)) {
+        USM_PERF_COUNT(StateEmitted);
+        vkCmdSetStencilReference(Cb(), VK_STENCIL_FACE_FRONT_AND_BACK, stencil_ref);
+    } else {
+        USM_PERF_COUNT(StateSkipped);
+    }
     if (a.buffer_count) vkCmdBindVertexBuffers(Cb(), 0, a.buffer_count, vbufs, voffs);
     if (a.index_count) {
         vkCmdBindIndexBuffer(Cb(), ib.buf, ib.off, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
@@ -4108,6 +4183,7 @@ void VulkanBackend::RecordLate(uint32_t data) {
 // the swap chain made again when Android gave a new window, the size or vsync changed; the surface too when the
 // window is new, lost, or could not be made last time. false: nothing to show on, the frame is dropped
 bool VulkanBackend::AcquireImage(uint32_t& index) {
+    USM_PERF_SCOPE(Acquire);
     if (!host::Foreground()) return false;
     if (!surface_ || surface_lost_ || host::SurfaceEpoch() != surface_epoch_) {
         if (surface_) LOGI("vulkan: new surface (%s)", surface_lost_ ? "lost" : "new window");
@@ -4223,7 +4299,7 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     }
     if (pipe && set && cbuf.cpu) {
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        BindPipeline(pipe);
         BindSet(set, cbuf.off, cbuf.off);
         SetViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
         SetScissor(0, 0, int32_t(w), int32_t(h));
@@ -4311,6 +4387,7 @@ void VulkanBackend::RenderUi() {
     touch::Draw();
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), Cb());
+    command_cache_.Reset();
 }
 
 void VulkanBackend::UploadGammaRamp() {
@@ -4403,6 +4480,7 @@ void VulkanBackend::SavePipelineCache() {
 }
 
 void VulkanBackend::Present(const Surface& front) {
+    USM_PERF_SCOPE(Present);
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
     if (ramp_dirty_) UploadGammaRamp();
@@ -4423,7 +4501,11 @@ void VulkanBackend::Present(const Surface& front) {
         pi.swapchainCount = 1;
         pi.pSwapchains = &swap_;
         pi.pImageIndices = &index;
-        VkResult r = vkQueuePresentKHR(queue_, &pi);
+        VkResult r;
+        {
+            USM_PERF_SCOPE(QueuePresent);
+            r = vkQueuePresentKHR(queue_, &pi);
+        }
         if (r == VK_ERROR_OUT_OF_DATE_KHR) swap_stale_ = true;
         if (r == VK_ERROR_SURFACE_LOST_KHR) surface_lost_ = true;
     }

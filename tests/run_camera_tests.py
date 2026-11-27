@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run native/Java camera regressions against the production input code."""
+import argparse
 import os
 from pathlib import Path
 import resource
@@ -25,6 +26,9 @@ def dependency(name):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tsan', action='store_true')
+    args = parser.parse_args()
     scratch = os.environ.get('TMPDIR', str(ROOT / '.test-cache'))
     Path(scratch).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='usm-camera-', dir=scratch) as temporary:
@@ -33,6 +37,8 @@ def main():
         base = [compiler, '-std=c++20', '-O0', '-g0', '-ffunction-sections', '-fdata-sections',
                 '-Wall', '-Wextra', '-Werror', '-Inative/compat', '-Isdk/harness/compat', '-Isdk/runtime', '-Isrc', '-Inative',
                 '-Ithird_party/SDL/include', '-Igenerated/game']
+        if args.tsan:
+            base += ['-fsanitize=thread', '-O1', '-g']
         end = ['-Wl,--gc-sections', '-pthread']
         run(*base, '-isystem', str(dependency('imgui-src')),
             '-isystem', str(dependency('tomlplusplus-src') / 'include'),
@@ -50,7 +56,7 @@ def main():
         run(javac if javac.is_file() else shutil.which('javac'), '-d', out,
             'app/src/main/java/com/racas/usm/GamepadAxes.java', 'tests/GamepadAxesTest.java')
         run(java if java.is_file() else shutil.which('java'), '-cp', out, 'com.racas.usm.GamepadAxesTest')
-    print('Camera regression suite: PASS', flush=True)
+    print('Camera regression suite' + (' + native ThreadSanitizer' if args.tsan else '') + ': PASS', flush=True)
 
 
 if __name__ == '__main__':

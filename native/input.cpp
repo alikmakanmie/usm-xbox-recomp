@@ -27,6 +27,7 @@
 #include "core/log.h"
 #include "host.h"
 #include "stick_input.h"
+#include "perf_profile.h"
 
 namespace input {
 
@@ -241,6 +242,7 @@ void OnPadEvent(const SDL_Event& e) {
 }
 
 Pad Poll(int port) {
+    USM_PERF_COUNT(InputPoll);
     Pad p;
     {
         std::lock_guard lock(g_lock);

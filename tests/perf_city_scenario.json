@@ -1,0 +1,16 @@
+[
+  [40, "capture", "title"],
+  [41, "key", "F12"],
+  [43, "capture", "continue-menu"],
+  [44, "key", "Return"],
+  [46, "capture", "load"],
+  [47, "key", "Return"],
+  [49, "capture", "city-before"],
+  [49.5, "keydown", "w"],
+  [50, "keydown", "Right"],
+  [51, "keyup", "w"],
+  [51.5, "keyup", "Right"],
+  [52, "keydown", "d"],
+  [52.5, "keyup", "d"],
+  [53, "capture", "city-after"]
+]

@@ -35,11 +35,13 @@
 #include "app/app.h"
 #include "build_info.h"
 #include "common/options.h"
+#include "common/cheat_state.h"
 #include "common/settings_config.h"
 #include "common/settings_bridge.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "host.h"
+#include "perf_profile.h"
 #include "image_symbols.h"
 #include "kernel/kernel.h"
 
@@ -333,6 +335,7 @@ std::recursive_mutex& UiLock() {
 }
 
 void Pace() {
+    USM_PERF_SCOPE(Limiter);
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
     uint32_t cap = settings::Read().fps_cap;
@@ -365,6 +368,7 @@ void Dispatch(const SDL_Event& e) {
     switch (e.type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_TERMINATING:
+            USM_PERF_FLUSH();
             logx::Flush();
             kernel::Shutdown(0);
             break;
@@ -396,6 +400,7 @@ void Dispatch(const SDL_Event& e) {
 }  // namespace
 
 int main(int, char**) {
+    USM_PERF_INIT();
     fprintf(stderr, "[USM] main() starting\n"); fflush(stderr);
     LogToLogcat();
     fprintf(stderr, "[USM] after LogToLogcat\n"); fflush(stderr);
@@ -415,8 +420,11 @@ int main(int, char**) {
         return 1;
     }
     logx::Init((app::ExeDir() / "logs").string(), app::kGame.log);
+    cheats::DisableAll();  // Cold launches never import cheats from usm.toml.
     app::Load();
 #ifndef __ANDROID__
+    if (const char* trace = std::getenv("USM_CHEAT_TRACE"))
+        cheats::trace_enabled.store(std::strcmp(trace, "1") == 0, std::memory_order_relaxed);
     game::Opt().rapid_fire = 0;
     touch::IsAutoTestEnabled();
 #endif

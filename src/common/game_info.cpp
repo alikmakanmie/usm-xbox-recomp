@@ -8,6 +8,8 @@
 #include "common/menu.h"
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
+#include "common/cheat_state.h"
+#include "core/log.h"
 
 namespace game {
 
@@ -19,6 +21,14 @@ void Pad(int port, input::Pad& pad) {
     if (port == 0) pad.connected = true;
     if (app::MenuOpen()) pad = input::Pad{.connected = pad.connected};
     else if (port == 0) input::Keyboard(pad);
+    if (port == 0 && cheats::trace_enabled.load(std::memory_order_relaxed)) {
+        const uint32_t packed = pad.buttons | (uint32_t(pad.analog[0]) << 16) |
+                                (uint32_t(pad.analog[1]) << 24);
+        static std::atomic<uint32_t> previous{0};
+        if (previous.exchange(packed, std::memory_order_relaxed) != packed)
+            LOGR("[CHEAT-PAD-TRACE] buttons=%04X A=%u B=%u", pad.buttons,
+                 unsigned(pad.analog[0]), unsigned(pad.analog[1]));
+    }
 }
 
 // no vibration while the keyboard and mouse are in use
@@ -111,18 +121,8 @@ const app::GameInfo app::kGame = {
                 {"dynamic_max_percent", nullptr, &game::Opt().dynamic_max_percent},
                 {"dynamic_hold", nullptr, &game::Opt().dynamic_hold},
                 {"viewmodel_fov", nullptr, &game::Opt().viewmodel_fov},
-                {"audio_output", nullptr, &game::Opt().audio_output},
-                {"infinite_ammo", &game::Opt().infinite_ammo, nullptr},
-                {"rapid_fire", nullptr, &game::Opt().rapid_fire},
-                {"no_recoil", &game::Opt().no_recoil, nullptr},
-                {"game_speed", nullptr, &game::Opt().game_speed},
-                {"god_mode", &game::Opt().god_mode, nullptr},
-                {"one_hit_kill", &game::Opt().one_hit_kill, nullptr},
-                {"infinite_grenades", &game::Opt().infinite_grenades, nullptr},
-                {"unlock_levels", &game::Opt().unlock_levels, nullptr},
-                {"unlock_black_ops", &game::Opt().unlock_black_ops, nullptr},
-                {"esp", &game::Opt().esp, nullptr},
-                {"aimbot", &game::Opt().aimbot, nullptr}},
+                {"audio_output", nullptr, &game::Opt().audio_output}},
+
     .load = game::Load,
     .save = game::Save,
     .init = game::Init,

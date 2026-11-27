@@ -1,5 +1,6 @@
 // HLSL to SPIR-V for the Vulkan renderer, through glslang's HLSL front end, with a cache on disk
 #include "vk_shader.h"
+#include "perf_profile.h"
 
 #include <cstdio>
 #include <fstream>
@@ -147,7 +148,12 @@ void Init(const std::filesystem::path& cache_dir) {
 }
 
 bool Compile(const std::string& hlsl, const char* entry, Stage stage, uint64_t hash, std::vector<uint32_t>& spirv) {
-    if (Load(hash, spirv)) return true;
+    USM_PERF_SCOPE(Shader);
+    if (Load(hash, spirv)) {
+        USM_PERF_COUNT(ShaderCacheHit);
+        return true;
+    }
+    USM_PERF_COUNT(ShaderCompile);
     std::lock_guard lock(g_lock);
     EShLanguage lang = stage == Stage::Vertex ? EShLangVertex : EShLangFragment;
     std::string text = Adapt(hlsl, stage);

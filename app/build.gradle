@@ -67,6 +67,11 @@ android {
     buildTypes {
         release {
             minifyEnabled false
+            externalNativeBuild {
+                cmake {
+                    arguments "-DCMAKE_BUILD_TYPE=Release"
+                }
+            }
             // without the release key a debug signature, so the release APK installs as it is
             signingConfig keystore ? signingConfigs.release : signingConfigs.debug
         }

@@ -9,6 +9,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(USM_ENABLE_AUTOTEST "Allow local file-driven input injection (development only)" OFF)
+option(USM_ENABLE_PERF_PROFILE "Compile opt-in frame profiling (USM_PERF_PROFILE=1)" OFF)
 
 set(REPO ${CMAKE_CURRENT_SOURCE_DIR})
 set(NATIVE ${CMAKE_CURRENT_SOURCE_DIR}/native)
@@ -110,6 +111,7 @@ target_include_directories(main PRIVATE ${NATIVE}/compat ${SDK}/harness/compat $
 target_include_directories(main SYSTEM PRIVATE ${imgui_SOURCE_DIR})
 # x86 chars are signed, as the game's code and the runtime were written for
 target_compile_options(main PRIVATE -fno-strict-aliasing -fsigned-char)
+target_compile_definitions(main PRIVATE USM_ENABLE_PERF_PROFILE=$<BOOL:${USM_ENABLE_PERF_PROFILE}>)
 set(HOST_SOURCES ${RUNTIME_SOURCES} ${GAME_HOST_SOURCES} ${ANDROID_SOURCES})
 set_source_files_properties(${HOST_SOURCES} PROPERTIES COMPILE_OPTIONS "-include;${NATIVE}/compat/crt.h")
 set_source_files_properties(${GEN_SOURCES} PROPERTIES
@@ -118,6 +120,8 @@ set_source_files_properties(${NATIVE}/vk_shader.cpp PROPERTIES COMPILE_DEFINITIO
 target_link_libraries(main PRIVATE SDL3::SDL3 tomlplusplus::tomlplusplus glslang glslang-default-resource-limits vulkan)
 if(ANDROID)
     target_link_libraries(main PRIVATE android log)
+    target_compile_options(main PRIVATE $<$<CONFIG:Release>:-O3>)
+    target_compile_definitions(main PRIVATE $<$<CONFIG:Release>:NDEBUG>)
     # 16 KB pages, as Android 15 devices may have
     target_link_options(main PRIVATE -Wl,-z,max-page-size=16384)
 endif()

@@ -1,0 +1,20 @@
+[
+  [4, "key", "F12"],
+  [7, "key", "Return"],
+  [12, "key", "F12"],
+  [18, "key", "Return"],
+  [25, "key", "F12"],
+  [31, "key", "Return"],
+  [40, "capture", "title"],
+  [41, "key", "F12"],
+  [43, "key", "Return"],
+  [45, "capture", "continue-menu"],
+  [46, "key", "F10"],
+  [48, "capture", "settings"],
+  [49, "key", "F10"],
+  [50, "keydown", "w"],
+  [51, "keydown", "Right"],
+  [52, "keyup", "w"],
+  [52.5, "keyup", "Right"],
+  [53, "capture", "scene-after"]
+]

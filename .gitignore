@@ -13,7 +13,7 @@ default.xbe
 *.ktx
 *.ktx2
 *.pvr
-/src/common/europe.patch
+europe.patch
 *.jsonl
 
 # Captures and local screenshots (keep the Android skin asset)
@@ -23,6 +23,10 @@ default.xbe
 # Signing material, credentials, and local configuration
 *.jks
 *.keystore
+*.key
+*.pem
+*.p12
+*.pfx
 keystore.properties
 signing.properties
 local.properties
@@ -31,7 +35,7 @@ local.properties
 *secret*
 
 # Build output, SDK/toolchain caches, generated binaries, and runtime data
-/build/
+build/
 /build-*/
 /app/build/
 .gradle/
@@ -45,10 +49,23 @@ local.properties
 *.o
 *.a
 *.class
+*.exe
+*.dll
+*.dylib
+*.bin
+*.dex
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.obj
+*.lib
+*.pdb
+*.elf
+*.spv
+*.wasm
 /shadercache/
 /captures/
-/UDATA/
-/TDATA/
+UDATA/
+TDATA/
 /save*/
 /out/
 /probe-check/
