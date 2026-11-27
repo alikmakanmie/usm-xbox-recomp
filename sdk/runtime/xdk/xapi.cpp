@@ -104,6 +104,17 @@ HLE_STDCALL(XInputGetState, 2) {
     W16(s + 16, uint16_t(p.ly));
     W16(s + 18, uint16_t(p.rx));
     W16(s + 20, uint16_t(p.ry));
+    // Serialized with the handle state; rate limited even with multiple pollers.
+    static auto last_camera_log = std::chrono::steady_clock::time_point{};
+    static bool camera_was_active = false;
+    auto now = std::chrono::steady_clock::now();
+    bool camera_active = p.rx != 0 || p.ry != 0;
+    if (port == 0 && (camera_active || camera_was_active) &&
+        now - last_camera_log >= std::chrono::milliseconds(500)) {
+        LOGR("[CAMERA-XINPUT] state+0x12=%d state+0x14=%d packet=%u", p.rx, p.ry, h.packet);
+        last_camera_log = now;
+        camera_was_active = camera_active;
+    }
     return 0;
 }
 

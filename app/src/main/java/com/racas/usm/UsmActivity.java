@@ -73,6 +73,30 @@ public class UsmActivity extends SDLActivity {
     private static native void nativeLooseAxes(float lx, float ly, float rx, float ry, float lt, float rt, float hx,
                                                float hy);
     private static native void nativeLooseRelease();
+    private static native void nativeTouchCancel();
+    private static long lastCameraLog;
+
+    private static InputDevice.MotionRange motionRange(MotionEvent event, int axis) {
+        InputDevice device = event.getDevice();
+        if (device == null) return null;
+        InputDevice.MotionRange range = device.getMotionRange(axis, event.getSource());
+        return range != null ? range : device.getMotionRange(axis);
+    }
+
+    private static boolean centeredRange(MotionEvent event, int axis) {
+        InputDevice.MotionRange range = motionRange(event, axis);
+        return range != null && GamepadAxes.isCentered(range.getMin(), range.getMax());
+    }
+
+    private static float stickAxis(MotionEvent event, int axis) {
+        InputDevice.MotionRange range = motionRange(event, axis);
+        // Some Android game services/Waydroid forward a virtual event without
+        // any device ranges. Retain the standard-axis loose-controller path.
+        if (range == null && (event.getDevice() == null || event.getDevice().getMotionRanges().isEmpty()))
+            return GamepadAxes.centered(event.getAxisValue(axis), 0.02f);
+        if (range == null || !GamepadAxes.isCentered(range.getMin(), range.getMax())) return 0;
+        return GamepadAxes.centered(event.getAxisValue(axis), range.getFlat());
+    }
 
     private static boolean loose(InputEvent e, int sources) {
         return !mBrokenLibraries && (e.getSource() & sources) != 0
@@ -103,21 +127,47 @@ public class UsmActivity extends SDLActivity {
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent e) {
-        if (!mBrokenLibraries && (e.getSource() & (InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD)) != 0
+        if (!mBrokenLibraries && (e.isFromSource(InputDevice.SOURCE_JOYSTICK)
+                || e.isFromSource(InputDevice.SOURCE_GAMEPAD))
                 && e.getActionMasked() == MotionEvent.ACTION_MOVE) {
-            // android.util.Log.i("USM", "[DISPATCH-AXES] devId=" + e.getDeviceId() + " lx=" + e.getAxisValue(MotionEvent.AXIS_X) + " ly=" + e.getAxisValue(MotionEvent.AXIS_Y));
-            // the right stick on Z and RZ, the triggers on LTRIGGER and RTRIGGER or BRAKE and GAS, as Android has them
-            nativeLooseAxes(e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y),
-                    e.getAxisValue(MotionEvent.AXIS_Z), e.getAxisValue(MotionEvent.AXIS_RZ),
+            // Select advertised centered pairs, not whichever axis happens to move.
+            // Unipolar Z/RZ triggers cannot masquerade as a centered right stick.
+            boolean standard = e.getDevice() == null || e.getDevice().getMotionRanges().isEmpty()
+                    || (centeredRange(e, MotionEvent.AXIS_Z) && centeredRange(e, MotionEvent.AXIS_RZ));
+            boolean alternate = GamepadAxes.useAlternate(
+                    centeredRange(e, MotionEvent.AXIS_Z), centeredRange(e, MotionEvent.AXIS_RZ),
+                    centeredRange(e, MotionEvent.AXIS_RX), centeredRange(e, MotionEvent.AXIS_RY));
+            int rightX = alternate ? MotionEvent.AXIS_RX : MotionEvent.AXIS_Z;
+            int rightY = alternate ? MotionEvent.AXIS_RY : MotionEvent.AXIS_RZ;
+            float rx = standard || alternate ? stickAxis(e, rightX) : 0;
+            float ry = standard || alternate ? stickAxis(e, rightY) : 0;
+            nativeLooseAxes(stickAxis(e, MotionEvent.AXIS_X), stickAxis(e, MotionEvent.AXIS_Y), rx, ry,
                     Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE)),
                     Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS)),
                     e.getAxisValue(MotionEvent.AXIS_HAT_X), e.getAxisValue(MotionEvent.AXIS_HAT_Y));
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastCameraLog >= 500) {
+                lastCameraLog = now;
+                android.util.Log.d("USM", "[CAMERA-RAW] device=" + e.getDeviceId()
+                        + " pair=" + (alternate ? "RX/RY" : "Z/RZ")
+                        + " raw=(" + e.getAxisValue(rightX) + "," + e.getAxisValue(rightY)
+                        + ") centered=(" + rx + "," + ry + ")");
+            }
             if (SDLControllerManager.isDeviceSDLJoystick(e.getDeviceId())) {
                 return super.dispatchGenericMotionEvent(e);
             }
             return true;
         }
         return super.dispatchGenericMotionEvent(e);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        // SDL already forwards getPointerId(), including secondary ups/cancels.
+        // Keep a single route; a second touch JNI route would duplicate fingers.
+        boolean handled = super.dispatchTouchEvent(event);
+        if (!mBrokenLibraries && event.getActionMasked() == MotionEvent.ACTION_CANCEL) nativeTouchCancel();
+        return handled;
     }
 
     // The mouse while the game holds it (SDL's relative mode, Android's pointer capture). SDL's own handler passes on
@@ -317,7 +367,7 @@ public class UsmActivity extends SDLActivity {
     private void askAllFilesAccess() {
         dialog = new AlertDialog.Builder(this)
                 .setTitle("Storage access")
-                .setMessage("Ultimate Spider-Man Android reads the game from the Black folder on your phone's storage:\n\n"
+                .setMessage("Ultimate Spider-Man Android reads the game from the " + SHARED + " folder on your phone's storage:\n\n"
                         + "/storage/emulated/0/" + SHARED + "\n\n"
                         + (ALL_FILES_ACCESS
                                 ? "On the next screen turn on \"Allow access to manage all files\" for Ultimate Spider-Man Android, then come back."
@@ -333,11 +383,11 @@ public class UsmActivity extends SDLActivity {
     private void tellWhereTheGameGoes() {
         dialog = new AlertDialog.Builder(this)
                 .setTitle("Game files")
-                .setMessage("Copy the game into the Black folder on your phone's storage:\n\n"
+                .setMessage("Copy the game into the " + SHARED + " folder on your phone's storage:\n\n"
                         + "/storage/emulated/0/" + SHARED + "\n\n"
-                        + "or into a Black folder at the top of your SD card.\n\n"
-                        + "Its disc image (.iso), or default.xbe with its folders. The game starts as soon as they "
-                        + "are there.\n\n"
+                        + "or into an " + SHARED + " folder at the top of your SD card.\n\n"
+                        + "Its disc image (.iso), or default.xbe with its folders. Only the exact matching US Xbox build is supported. "
+                        + "The game starts as soon as they are there.\n\n"
                         + "Or import the disc image from your Downloads, a cloud drive or a USB stick.")
                 .setPositiveButton("OK", null)
                 .setNeutralButton("Import game", (d, w) -> startImport())

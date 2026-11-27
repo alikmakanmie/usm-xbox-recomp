@@ -37,6 +37,7 @@
 #include "common/translations.h"
 #include "core/log.h"
 #include "host.h"
+#include "stick_input.h"
 
 namespace input {
 
@@ -690,7 +691,7 @@ constexpr Preset kPresets[] = {
     {"four", "4 FINGER", &kFourFinger}};
 
 constexpr float kStickZone = 0.42f;    // share of the width from the left a touch takes the stick in
-constexpr float kLookCounts = 1800.0f;  // mouse counts a swipe across the screen's width turns: 90 degrees
+constexpr float kLookTravel = 0.12f;   // screen heights for a full floating camera stick
 constexpr uint64_t kShownMs = 8000;     // the controls hide this long after the last touch while a pad is plugged in
 
 // a touch in the menus is a tap, a swipe up or down that scrolls, or the cursor held down (a slider dragged): which,
@@ -710,6 +711,7 @@ struct Finger {
     MenuTouch menu = MenuTouch::Undecided;
     uint64_t down_ms = 0;
     float notch_y = 0;  // a scroll's place at its last notch
+    float look_x = 0, look_y = 0;  // smoothed normalized camera displacement, Xbox y up
 };
 
 std::mutex g_lock;
@@ -994,6 +996,9 @@ void EditDown(Finger& f, float x, float y) {
 }
 
 void FingerDown(SDL_FingerID id, float x, float y) {
+    // Duplicate downs must not leave two owners behind when the pointer lifts.
+    if (std::any_of(g_fingers.begin(), g_fingers.end(),
+                    [id](const Finger& f) { return f.id == id; })) return;
     Finger f;
     f.id = id;
     f.x0 = f.x = x;
@@ -1019,14 +1024,17 @@ void FingerDown(SDL_FingerID id, float x, float y) {
         g_cursor_touch = true;
     } else if (x < Width() * kStickZone || (g_fixed_stick && InStick(x, y))) {
         f.role = Role::Stick;
-        // fixed: pushed from its own centre, at once wherever the thumb came down
-        if (g_fixed_stick) {
-            f.x0 = g_layout[kStick].x * Width();
-            f.y0 = g_layout[kStick].y * Height();
-            UpdateStick(f);
-        }
+        // Ownership must be decided before a fixed touch can mutate shared axes.
     } else {
         f.role = Role::Look;
+    }
+    if ((f.role == Role::Stick || f.role == Role::Look) &&
+        std::any_of(g_fingers.begin(), g_fingers.end(),
+                    [&](const Finger& other) { return other.role == f.role; })) f.role = Role::None;
+    if (f.role == Role::Stick && g_fixed_stick) {
+        f.x0 = g_layout[kStick].x * Width();
+        f.y0 = g_layout[kStick].y * Height();
+        UpdateStick(f);
     }
     g_fingers.push_back(f);
     Recount();
@@ -1079,7 +1087,6 @@ void MenuHolds() {
 void FingerMove(SDL_FingerID id, float x, float y) {
     for (Finger& f : g_fingers) {
         if (f.id != id) continue;
-        float dx = x - f.x, dy = y - f.y;
         f.x = x;
         f.y = y;
         if (f.role == Role::Drag) {
@@ -1104,15 +1111,21 @@ void FingerMove(SDL_FingerID id, float x, float y) {
             float dx_b = x - cx, dy_b = y - cy;
             if (dx_b * dx_b + dy_b * dy_b > r * r) {
                 // finger left the button area - treat as finger up for this button
-                f.role = Role::Look;  // demote to look so Recount() clears g_pressed[f.button]
+                f.role = Role::None;  // release only: a button gesture never steals the camera
                 Recount();
             }
         }
         if (f.role == Role::Stick) UpdateStick(f);
-        if (f.role == Role::Look || (f.role == Role::Button && kButtons[f.button].look)) {
-            float k = kLookCounts / Width();
-            input::g_touch_dx += int(std::lround(dx * k));
-            input::g_touch_dy += int(std::lround(dy * k));
+        if (f.role == Role::Look) {
+            float radius = std::max(Height() * kLookTravel, 1.0f);
+            float sensitivity = game::Opt().touch_sensitivity;
+            float tx = std::clamp((x - f.x0) / radius * sensitivity, -1.0f, 1.0f);
+            float ty = std::clamp((f.y0 - y) / radius * sensitivity, -1.0f, 1.0f);
+            if (game::Opt().invert_mouse) ty = -ty;
+            // Smooth event samples, not Poll(): XInput enumeration also calls Poll.
+            // Returning to the anchor and all up/cancel paths reset immediately.
+            f.look_x = std::abs(tx) < 0.02f ? 0 : f.look_x + 0.65f * (tx - f.look_x);
+            f.look_y = std::abs(ty) < 0.02f ? 0 : f.look_y + 0.65f * (ty - f.look_y);
         }
         if (f.role == Role::Cursor) MenuMove(f);
     }
@@ -1175,7 +1188,9 @@ void KeyEvent(const SDL_KeyboardEvent& k) {
 }  // namespace
 
 bool OnEvent(const SDL_Event& e) {
-    { static int _ec = 0; if (_ec < 20 && (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN)) { _ec++; if (e.type == SDL_EVENT_FINGER_DOWN) LOGE("sdl: event FINGER_DOWN x=%.3f y=%.3f", e.tfinger.x, e.tfinger.y); else if (e.type == SDL_EVENT_KEY_DOWN) LOGE("sdl: event KEY_DOWN key=%d", (int)e.key.key); else LOGE("sdl: event MOUSE_DOWN btn=%d x=%.1f y=%.1f", (int)e.button.button, e.button.x, e.button.y); } }
+    // The render-thread settings UI writes look options under UiLock. Match
+    // RenderUi's UiLock -> touch lock ordering before reading those options.
+    std::lock_guard ui_lock(app::UiLock());
     switch (e.type) {
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
@@ -1262,11 +1277,8 @@ bool OnEvent(const SDL_Event& e) {
     }
 }
 
-// Auto-input for automated testing (1 Nov 2026).
-// Reads /data/local/tmp/usm_input.txt every 30 frames. Commands (one per line):
-//   START, BACK, A, B, X, Y  - inject for that frame
-//   AUTO - enable timed auto-advance: START at 78s (15 frames), A at 90s (15 frames)
-// Times are wall-clock ms from first Apply() call. Title appears ~74s from launch.
+// File-driven and timed input injection exists only in explicit development builds.
+#if defined(USM_ENABLE_AUTOTEST)
 namespace {
 uint64_t g_auto_t0 = 0;
 int g_auto_frame = 0;
@@ -1277,7 +1289,6 @@ void AutoInputPoll() {
     FILE* f = fopen("/data/local/tmp/usm_input.txt", "r");
     if (!f) return;
     if (fgets(g_auto_cmd, sizeof(g_auto_cmd), f)) {
-        // strip newline
         for (char* c = g_auto_cmd; *c; c++) if (*c == '\n' || *c == '\r') *c = 0;
         if (strcmp(g_auto_cmd, "AUTO") == 0) g_auto_mode = true;
     } else {
@@ -1286,16 +1297,10 @@ void AutoInputPoll() {
     fclose(f);
 }
 }  // namespace
+#endif
 
 bool IsAutoTestEnabled() {
-#ifndef __ANDROID__
-    static const bool disabled = [] {
-        setenv("USM_AUTOINPUT", "disabled", 1);
-        LOGE("[INPUT] autotest injector disabled (native Linux)");
-        return false;
-    }();
-    return disabled;
-#else
+#if defined(__ANDROID__) && defined(USM_ENABLE_AUTOTEST)
     struct stat st;
     const bool enabled = (stat("/storage/emulated/0/Android/data/com.racas.usm/files/autotest.flag", &st) == 0) ||
                          (stat("/sdcard/Android/data/com.racas.usm/files/autotest.flag", &st) == 0);
@@ -1306,6 +1311,8 @@ bool IsAutoTestEnabled() {
         LOGE("[INPUT] autotest injector %s", enabled ? "enabled (autotest.flag present)" : "disabled (no autotest.flag)");
     }
     return enabled;
+#else
+    return false;
 #endif
 }
 
@@ -1314,13 +1321,16 @@ void Apply(int port, input::Pad& pad) {
     IsAutoTestEnabled();
     return;  // Physical SDL gamepads and input::Keyboard own native input.
 #endif
-    if (port != 0 || g_editing) return;
-    pad.connected = true;  // Virtual touch controller on Port 0 stays connected between taps
+    if (port != 0) return;
     std::lock_guard lock(g_lock);
+    if (g_editing) return;
+    pad.connected = true;  // Virtual touch controller on Port 0 stays connected between taps
     Recount();  // a held dpad arrow's steps go by the clock
     bool used = false;
+    bool _autotest_enabled = false;
+#if defined(USM_ENABLE_AUTOTEST)
     if (!g_auto_t0) g_auto_t0 = NowMs();
-    bool _autotest_enabled = IsAutoTestEnabled();
+    _autotest_enabled = IsAutoTestEnabled();
     if (!_autotest_enabled) {
         g_auto_mode = false;
         g_auto_cmd[0] = 0;
@@ -1331,6 +1341,7 @@ void Apply(int port, input::Pad& pad) {
         AutoInputPoll();
         setenv("USM_AUTOINPUT", "enabled", 1);
     }
+#endif
     for (size_t i = 0; i < kButtonCount; i++) {
         if (!g_pressed[i]) continue;
         int p = kButtons[i].press;
@@ -1346,10 +1357,39 @@ void Apply(int port, input::Pad& pad) {
     }
     if (g_stick_x || g_stick_y) {
         used = true;
-        pad.lx = int16_t(std::clamp(g_stick_x, -1.0f, 1.0f) * 32767.0f);
-        pad.ly = int16_t(std::clamp(g_stick_y, -1.0f, 1.0f) * 32767.0f);
+        int16_t x = input::sticks::Axis(g_stick_x), y = input::sticks::Axis(g_stick_y);
+        const game::Options& o = game::Opt();
+        input::sticks::Shape(x, y, o.left_deadzone, o.left_sensitivity);
+        input::sticks::Further(pad.lx, x);
+        input::sticks::Further(pad.ly, y);
     }
-    // Auto-input injection (1 Nov 2026)
+    if (!InMenus() && !app::MenuOpen() && host::Foreground()) {
+        for (const Finger& f : g_fingers) {
+            if (f.role != Role::Look) continue;
+            // USM discards |raw| < 9577. Map past that only after touch's own
+            // deadzone, keeping the smoothed travel usable without camera drift.
+            auto camera = [](float value) {
+                constexpr float deadzone = 0.02f, engineMin = 9577.0f / 32767.0f;
+                float magnitude = std::abs(value);
+                if (magnitude <= deadzone) return int16_t(0);
+                float scaled = engineMin + (1 - engineMin) * (magnitude - deadzone) / (1 - deadzone);
+                return input::sticks::Axis(std::copysign(scaled, value));
+            };
+            int16_t x = camera(f.look_x), y = camera(f.look_y);
+            used |= x != 0 || y != 0;
+            input::sticks::Further(pad.rx, x);
+            input::sticks::Further(pad.ry, y);
+            static uint64_t last_log = 0;
+            uint64_t now = NowMs();
+            if ((x || y) && now - last_log >= 500) {
+                last_log = now;
+                LOGR("[CAMERA-TOUCH] id=%lld delta=(%.1f,%.1f) normalized=(%.3f,%.3f) touch=(%d,%d) merged=(%d,%d)",
+                     static_cast<long long>(f.id), f.x - f.x0, f.y - f.y0,
+                     f.look_x, f.look_y, x, y, pad.rx, pad.ry);
+            }
+        }
+    }
+#if defined(USM_ENABLE_AUTOTEST)
     if (_autotest_enabled) {
         uint64_t elapsed = NowMs() - g_auto_t0;
         bool inject_start = false, inject_a = false, inject_b = false;
@@ -1394,6 +1434,7 @@ void Apply(int port, input::Pad& pad) {
         }
         if (inject_b) { pad.analog[1] = 0xFF; used = true; }
     }
+#endif
     if (used) pad.connected = true;
 }
 
@@ -2087,6 +2128,7 @@ void ReleaseAll() {
     g_fingers.clear();
     for (size_t i = 0; i < kButtonCount; i++) g_pressed[i] = 0;
     g_stick_x = g_stick_y = 0.0f;
+    input::g_touch_dx = input::g_touch_dy = 0;
     g_cursor_down = false;
     g_back_until = 0;
 }

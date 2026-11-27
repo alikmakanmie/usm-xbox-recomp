@@ -25,6 +25,7 @@
 #include "common/options.h"
 #include "core/log.h"
 #include "host.h"
+#include "stick_input.h"
 
 namespace input {
 
@@ -121,7 +122,8 @@ void LooseKey(int code, int& bit, int& analog) {
     }
 }
 
-int16_t Axis(float v) { return int16_t(std::clamp(v, -1.0f, 1.0f) * 32767.0f); }
+using sticks::Axis;
+using sticks::Shape;
 uint8_t Trigger(float v) { return uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f); }
 
 // the loose controller's state on top of what SDL read: buttons added, the stick pushed further taken
@@ -144,32 +146,20 @@ void MergeLoose(Pad& p) {
     p.analog[6] = std::max(p.analog[6], Trigger(l.lt));
     p.analog[7] = std::max(p.analog[7], Trigger(l.rt));
     // Android's y is down, the pad's up
-    auto further = [](int16_t& to, int16_t v) { if (std::abs(int(v)) > std::abs(int(to))) to = v; };
-    further(p.lx, Axis(l.lx));
-    further(p.ly, Axis(-l.ly));
-    further(p.rx, Axis(l.rx));
-    further(p.ry, Axis(-l.ry));
+    int16_t lx = Axis(l.lx), ly = Axis(-l.ly), rx = Axis(l.rx), ry = Axis(-l.ry);
+    const game::Options& o = game::Opt();
+    Shape(lx, ly, o.left_deadzone, o.left_sensitivity);
+    Shape(rx, ry, o.right_deadzone, o.right_sensitivity);
+    sticks::Further(p.lx, lx);
+    sticks::Further(p.ly, ly);
+    sticks::Further(p.rx, rx);
+    sticks::Further(p.ry, ry);
 }
 
 // A stick's dead zone is radial: a push in any direction counts once it is deadzone percent of the way out, and
 // the travel past it runs from rest to full again, times the sensitivity. Axial dead zones (each axis on its own)
 // would make a slow turn snap to the axes. The game keeps its own dead zone: at 0 and 1 the stick passes as it is,
 // each axis clamped to its range rather than the pair to a circle, as the console's sticks reach the corners.
-void Shape(int16_t& x, int16_t& y, uint32_t deadzone, float sensitivity) {
-    if (!deadzone && sensitivity == 1.0f) return;
-    constexpr float kFull = 32767.0f;
-    float fx = float(x) / kFull, fy = float(y) / kFull;
-    float m = std::sqrt(fx * fx + fy * fy);
-    float dz = std::min(float(deadzone), 90.0f) / 100.0f;
-    if (m <= dz) {
-        x = y = 0;
-        return;
-    }
-    float k = (m - dz) / (1.0f - dz) * sensitivity / m;
-    x = Axis(fx * k);
-    y = Axis(fy * k);
-}
-
 void ShapeSticks(Pad& p) {
     const game::Options& o = game::Opt();
     Shape(p.lx, p.ly, o.left_deadzone, o.left_sensitivity);
@@ -214,11 +204,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_racas_usm_UsmActivity_nativeLooseAxes
 #endif
 
 #ifdef __ANDROID__
+extern "C" JNIEXPORT void JNICALL Java_com_racas_usm_UsmActivity_nativeTouchCancel(JNIEnv*, jclass) {
+    touch::ReleaseAll();
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_racas_usm_UsmActivity_nativeLooseRelease(JNIEnv*, jclass) {
-    std::lock_guard lock(g_loose_lock);
-    bool seen = g_loose.seen;
-    g_loose = {};
-    g_loose.seen = seen;
+    {
+        std::lock_guard lock(g_loose_lock);
+        bool seen = g_loose.seen;
+        g_loose = {};
+        g_loose.seen = seen;
+    }
     touch::ReleaseAll();
 }
 #endif
@@ -249,6 +245,7 @@ Pad Poll(int port) {
         std::lock_guard lock(g_lock);
         if (SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr) Read(pad, p);
     }
+    ShapeSticks(p);  // SDL's own source, before Android fallback/touch are merged
     // a controller pushed past a rest, not just plugged in
     constexpr int16_t kStickPushed = 16000;
     auto pushed = [](int16_t v) { return v > kStickPushed || v < -kStickPushed; };
@@ -256,12 +253,14 @@ Pad Poll(int port) {
         p.connected = true; // Always report port 0 connected on Android so XPP_Current has bit 0 set!
         MergeLoose(p);
     }
-    ShapeSticks(p);
     bool analog = std::any_of(std::begin(p.analog), std::end(p.analog), [](uint8_t a) { return a > 0x20; });
     if (p.buttons || analog || pushed(p.lx) || pushed(p.ly) || pushed(p.rx) || pushed(p.ry)) touch::PadUsed();
     touch::Apply(port, p);
 
     if (port == 0) {
+        // Port enumeration and the game's XInput poll can run concurrently.
+        static std::mutex diagnostics_lock;
+        std::lock_guard diagnostics(diagnostics_lock);
         static bool s_pad_first_check = false;
         static Pad s_prev_pad{};
         static uint64_t s_btn_down_ms[16] = {};
