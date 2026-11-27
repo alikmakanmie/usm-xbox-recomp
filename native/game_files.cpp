@@ -1,6 +1,7 @@
 // The game on Android: its files or a disc image (.iso) in the UltimateSpiderMan folder on the phone's storage or on an SD card
-// (all files access granted) or in the app's own assets folder. The xbe must be the one this build was recompiled from; the Europe xbe
-// is turned into the US one by src/common/europe.patch, linked into the library.
+// (all files access granted) or in the app's own assets folder. The executable
+// must exactly match the one recompiled into this build; no regional game patch
+// or original executable bytes are bundled with the port.
 #ifdef __ANDROID__
 #include <jni.h>
 #endif
@@ -19,18 +20,6 @@
 #include "kernel/disc.h"
 
 extern const char kImageSha1[];  // the xbe recompiled into this library, written by CMake
-
-// src/common/europe.patch, EUROPE_PATCH as CMake names it
-__asm__(".section .rodata\n"
-        ".global kEuropePatch\n"
-        ".global kEuropePatchEnd\n"
-        ".balign 16\n"
-        "kEuropePatch:\n"
-        ".incbin \"" EUROPE_PATCH "\"\n"
-        "kEuropePatchEnd:\n"
-        ".previous\n");
-extern "C" const uint8_t kEuropePatch[];
-extern "C" const uint8_t kEuropePatchEnd[];
 
 namespace app {
 
@@ -127,92 +116,6 @@ bool ReadHostFile(const fs::path& path, std::vector<uint8_t>& out) {
     return true;
 }
 
-constexpr char kEuropeSha1[] = "796ad8369354e48aa15644d4707dd70bd3bc3b4c";
-
-class PatchReader {
-public:
-    PatchReader(const uint8_t* data, size_t size) : at_(data), end_(data + size) {}
-    bool Done() const { return at_ == end_; }
-    bool Failed() const { return failed_; }
-
-    uint8_t Byte() {
-        if (at_ == end_) {
-            failed_ = true;
-            return 0;
-        }
-        return *at_++;
-    }
-
-    // 7 bits a byte, low first
-    uint64_t Number() {
-        uint64_t n = 0;
-        for (int shift = 0; shift < 64; shift += 7) {
-            uint8_t b = Byte();
-            n |= uint64_t(b & 0x7F) << shift;
-            if (b < 0x80) return n;
-        }
-        failed_ = true;
-        return 0;
-    }
-
-private:
-    const uint8_t* at_;
-    const uint8_t* end_;
-    bool failed_ = false;
-};
-
-// europe.patch applied to the Europe xbe, block by block
-struct EuropePatch {
-    const std::vector<uint8_t>& from;
-    PatchReader patch;
-    uint64_t read = 0;
-    std::vector<uint8_t> out;
-
-    // bytes copied from the Europe xbe with a few of them changed, new bytes, then a move of the read position
-    bool ApplyBlock() {
-        uint64_t copy = patch.Number();
-        if (read > from.size() || copy > from.size() - read) return false;
-        size_t start = out.size();
-        out.insert(out.end(), from.begin() + read, from.begin() + read + copy);
-        uint64_t changes = patch.Number();
-        uint64_t at = 0;
-        for (uint64_t i = 0; i < changes && !patch.Failed(); i++) {
-            at += patch.Number();
-            if (at >= copy) return false;
-            out[start + at] += patch.Byte();
-            at++;
-        }
-        uint64_t added = patch.Number();
-        for (uint64_t i = 0; i < added && !patch.Failed(); i++) out.push_back(patch.Byte());
-        return MoveRead(read + copy) && !patch.Failed();
-    }
-
-    // even moves forward by half, odd back by half plus one
-    bool MoveRead(uint64_t from_end) {
-        uint64_t move = patch.Number();
-        uint64_t distance = move >> 1;
-        if (distance > from.size()) return false;
-        if (!(move & 1)) {
-            read = from_end + distance;
-            return true;
-        }
-        if (distance >= from_end) return false;
-        read = from_end - distance - 1;
-        return true;
-    }
-};
-
-// the US xbe in place of the Europe one; false leaves it as it was
-bool ConvertEurope(std::vector<uint8_t>& xbe) {
-    size_t size = size_t(kEuropePatchEnd - kEuropePatch);
-    if (!size) return false;
-    EuropePatch europe{xbe, PatchReader(kEuropePatch, size)};
-    while (!europe.patch.Done())
-        if (!europe.ApplyBlock()) return false;
-    xbe = std::move(europe.out);
-    return true;
-}
-
 std::string Utf8(const wchar_t* w) {
     std::string s;
     for (; w && *w; w++) s += *w < 0x80 ? char(*w) : '?';
@@ -300,8 +203,8 @@ bool AskOtherRelease(const fs::path& name, const std::string& sha) {
         return true;
     }
     std::string text = name.filename().string() +
-                       " is a different release of the game than this build was made from, and will most likely "
-                       "crash.\n\nStart it anyway?";
+                       " is a different release of the game than this build was made from; only the exact matching US "
+                       "Xbox build is supported, and another release will most likely crash.\n\nStart it anyway?";
     const SDL_MessageBoxButtonData buttons[] = {
         {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "No"},
         {0, 1, "Yes"},
@@ -325,12 +228,8 @@ int Search(GameFiles& game) {
     auto consider = [&](const fs::path& assets, const fs::path& name, std::vector<uint8_t> xbe,
                         std::unique_ptr<kernel::Disc> disc) {
         std::string sha = Sha1(xbe);
-        bool europe = sha == kEuropeSha1;
-        if (europe) europe = ConvertEurope(xbe);
-        std::string image_sha = europe ? Sha1(xbe) : sha;
-        bool match = image_sha == kImageSha1;
-        const char* release = europe ? ", Europe release" : "";
-        LOGR("Game: %s in %s, sha1 %s%s%s", IMAGE_XBE, name.string().c_str(), sha.c_str(), release,
+        bool match = sha == kImageSha1;
+        LOGR("Game: %s in %s, sha1 %s%s", IMAGE_XBE, name.string().c_str(), sha.c_str(),
              match ? "" : ", another release");
         if (match) {
             game = {assets, std::move(xbe)};

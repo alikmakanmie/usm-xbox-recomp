@@ -9,6 +9,11 @@ default.xbe
 *.bik
 *.xma
 *.wbk
+*.dds
+*.ktx
+*.ktx2
+*.pvr
+/src/common/europe.patch
 *.jsonl
 
 # Captures and local screenshots (keep the Android skin asset)
@@ -29,8 +34,9 @@ local.properties
 /build/
 /build-*/
 /app/build/
-/app/.cxx/
-/.gradle/
+.gradle/
+.cxx/
+/.test-cache/
 /android-sdk/
 /jdk-21/
 *.apk

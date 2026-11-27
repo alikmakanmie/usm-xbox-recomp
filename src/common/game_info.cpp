@@ -86,7 +86,7 @@ const app::GameInfo app::kGame = {
     .log = "usm",
     .settings = "usm.toml",
     .splash = nullptr,
-    .missing = L"Put the game in the UltimateSpiderMan folder on the phone's storage: its disc image (.iso), or default.xbe with "
+    .missing = L"Put the matching US Xbox build in the UltimateSpiderMan folder on the phone's storage: its disc image (.iso), or "
                L"default.xbe with the data folder beside it.",
     .images = {{"default.xbe", "UltimateSpiderMan"}},
     .options = {{"skip_intros", &game::Opt().skip_intros, nullptr},

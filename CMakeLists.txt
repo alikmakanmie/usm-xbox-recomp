@@ -8,6 +8,8 @@ project(usm_android LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(USM_ENABLE_AUTOTEST "Allow local file-driven input injection (development only)" OFF)
+
 set(REPO ${CMAKE_CURRENT_SOURCE_DIR})
 set(NATIVE ${CMAKE_CURRENT_SOURCE_DIR}/native)
 set(GAME ${CMAKE_CURRENT_SOURCE_DIR}/src)  # the game's hooks, sound, Direct3D 8 and settings
@@ -113,9 +115,6 @@ set_source_files_properties(${HOST_SOURCES} PROPERTIES COMPILE_OPTIONS "-include
 set_source_files_properties(${GEN_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-O2;-w;-fno-strict-aliasing;-fsigned-char")
 set_source_files_properties(${NATIVE}/vk_shader.cpp PROPERTIES COMPILE_DEFINITIONS ENABLE_HLSL)
-set_source_files_properties(${NATIVE}/game_files.cpp PROPERTIES
-    COMPILE_DEFINITIONS "EUROPE_PATCH=\"${GAME}/common/europe.patch\""
-    OBJECT_DEPENDS ${GAME}/common/europe.patch)
 target_link_libraries(main PRIVATE SDL3::SDL3 tomlplusplus::tomlplusplus glslang glslang-default-resource-limits vulkan)
 if(ANDROID)
     target_link_libraries(main PRIVATE android log)
