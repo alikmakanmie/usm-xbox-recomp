@@ -34,6 +34,7 @@
 #include "common/keys.h"
 #include "common/menu.h"
 #include "common/options.h"
+#include "common/live_settings.h"
 #include "common/translations.h"
 #include "core/log.h"
 #include "host.h"
@@ -333,7 +334,7 @@ bool TakeMouse(float& dx, float& dy) {
     int x = g_dx.exchange(0), tx = g_touch_dx.exchange(0);
     int y = g_dy.exchange(0), ty = g_touch_dy.exchange(0);
     if ((!x && !y && !tx && !ty) || stale || !Active()) return false;
-    const game::Options& o = game::Opt();
+    const auto o = settings::Read();
     dx = float(x) * o.mouse_sensitivity + float(tx) * o.touch_sensitivity;
     dy = float(y) * o.mouse_sensitivity + float(ty) * o.touch_sensitivity;
     if (o.invert_mouse) dy = -dy;
@@ -341,6 +342,7 @@ bool TakeMouse(float& dx, float& dy) {
 }
 
 void Keyboard(Pad& p) {
+    std::lock_guard ui_lock(app::UiLock());
     if (!Active()) {
         g_settle = true;
         return;
@@ -714,7 +716,7 @@ struct Finger {
     float look_x = 0, look_y = 0;  // smoothed normalized camera displacement, Xbox y up
 };
 
-std::mutex g_lock;
+std::recursive_mutex g_lock; // gear callback cancels active gestures while holding this lock
 std::vector<Finger> g_fingers;
 bool g_pressed[kButtonCount] = {};
 float g_stick_x = 0, g_stick_y = 0;  // -1 to 1, y up
@@ -1010,6 +1012,7 @@ void FingerDown(SDL_FingerID id, float x, float y) {
     }
     input::g_touch = true;
     size_t b = HitButton(x, y);
+    if (!settings::Read().touch_visible && b < kButtonCount && kButtons[b].press != kPanel) b = kButtonCount;
     if (b < kButtonCount) {
         f.role = Role::Button;
         f.button = b;
@@ -1118,10 +1121,8 @@ void FingerMove(SDL_FingerID id, float x, float y) {
         if (f.role == Role::Stick) UpdateStick(f);
         if (f.role == Role::Look) {
             float radius = std::max(Height() * kLookTravel, 1.0f);
-            float sensitivity = game::Opt().touch_sensitivity;
-            float tx = std::clamp((x - f.x0) / radius * sensitivity, -1.0f, 1.0f);
-            float ty = std::clamp((f.y0 - y) / radius * sensitivity, -1.0f, 1.0f);
-            if (game::Opt().invert_mouse) ty = -ty;
+            float tx = std::clamp((x - f.x0) / radius, -1.0f, 1.0f);
+            float ty = std::clamp((f.y0 - y) / radius, -1.0f, 1.0f);
             // Smooth event samples, not Poll(): XInput enumeration also calls Poll.
             // Returning to the anchor and all up/cancel paths reset immediately.
             f.look_x = std::abs(tx) < 0.02f ? 0 : f.look_x + 0.65f * (tx - f.look_x);
@@ -1150,7 +1151,7 @@ void FingerUp(SDL_FingerID id) {
     }
 }
 
-bool PadPlugged() {
+[[maybe_unused]] bool PadPlugged() {
     int n = 0;
     if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) SDL_free(ids);
     return n > 0;
@@ -1263,8 +1264,10 @@ bool OnEvent(const SDL_Event& e) {
                 return true;
             }
             if (e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) {
+                bool ours = std::any_of(g_fingers.begin(), g_fingers.end(),
+                                       [&](const Finger& f) { return f.id == e.tfinger.fingerID; });
                 FingerUp(e.tfinger.fingerID);
-                return true;
+                return ours;
             }
             bool ours = std::any_of(g_fingers.begin(), g_fingers.end(),
                                     [&](const Finger& f) { return f.id == e.tfinger.fingerID; });
@@ -1323,12 +1326,13 @@ void Apply(int port, input::Pad& pad) {
 #endif
     if (port != 0) return;
     std::lock_guard lock(g_lock);
-    if (g_editing) return;
+    if (g_editing || app::MenuOpen()) return;
     pad.connected = true;  // Virtual touch controller on Port 0 stays connected between taps
     Recount();  // a held dpad arrow's steps go by the clock
     bool used = false;
-    bool _autotest_enabled = false;
+
 #if defined(USM_ENABLE_AUTOTEST)
+    bool _autotest_enabled = false;
     if (!g_auto_t0) g_auto_t0 = NowMs();
     _autotest_enabled = IsAutoTestEnabled();
     if (!_autotest_enabled) {
@@ -1358,7 +1362,7 @@ void Apply(int port, input::Pad& pad) {
     if (g_stick_x || g_stick_y) {
         used = true;
         int16_t x = input::sticks::Axis(g_stick_x), y = input::sticks::Axis(g_stick_y);
-        const game::Options& o = game::Opt();
+        const auto o = settings::Read();
         input::sticks::Shape(x, y, o.left_deadzone, o.left_sensitivity);
         input::sticks::Further(pad.lx, x);
         input::sticks::Further(pad.ly, y);
@@ -1375,7 +1379,11 @@ void Apply(int port, input::Pad& pad) {
                 float scaled = engineMin + (1 - engineMin) * (magnitude - deadzone) / (1 - deadzone);
                 return input::sticks::Axis(std::copysign(scaled, value));
             };
-            int16_t x = camera(f.look_x), y = camera(f.look_y);
+            const auto look = settings::Read();
+            const float sx = look.invert_x ? -look.touch_sensitivity : look.touch_sensitivity;
+            const float sy = look.invert_y ? -look.touch_sensitivity : look.touch_sensitivity;
+            int16_t x = camera(std::clamp(f.look_x * sx, -1.0f, 1.0f));
+            int16_t y = camera(std::clamp(f.look_y * sy, -1.0f, 1.0f));
             used |= x != 0 || y != 0;
             input::sticks::Further(pad.rx, x);
             input::sticks::Further(pad.ry, y);
@@ -1901,6 +1909,8 @@ void Draw() {
     std::lock_guard lock(g_lock);
     EnsureLayout();
     bool editing = g_editing;
+    const auto options = settings::Read();
+    g_opacity = options.touch_opacity / 100.0f;
     if (!editing && !Shown()) return;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     float h = Height();
@@ -1908,7 +1918,7 @@ void Draw() {
     if (editing) dl->AddRectFilled(ImVec2(0, 0), ImVec2(Width(), h), IM_COL32(0, 0, 0, 90));
     for (size_t i = 0; i < kButtonCount; i++) {
         const Button& b = kButtons[i];
-        if (!ButtonShown(i) || (app::MenuOpen() && b.press != kPanel && !editing)) continue;
+        if ((!options.touch_visible && b.press != kPanel && !editing) || !ButtonShown(i) || (app::MenuOpen() && b.press != kPanel && !editing)) continue;
         float cx, cy;
         Centre(i, cx, cy);
         float r = Radius(i);
@@ -1948,7 +1958,7 @@ void Draw() {
             dl->AddLine(ImVec2(cx - k, cy + k), ImVec2(cx + k, cy - k), IM_COL32(255, 80, 60, 220), th);
         }
     }
-    if (editing || (!InMenus() && !app::MenuOpen())) DrawStick(dl, th);
+    if (editing || (options.touch_visible && !InMenus() && !app::MenuOpen())) DrawStick(dl, th);
     if (editing) {
         if (g_selected == int(kStick)) {
             ImVec2 at(g_layout[kStick].x * Width(), g_layout[kStick].y * h);
@@ -1998,14 +2008,15 @@ void StepLayout(int step) {
 uint32_t ControlsOpacity() {
     std::lock_guard lock(g_lock);
     EnsureLayout();
-    return Percent(g_opacity);
+    return settings::Read().touch_opacity;
 }
 
 // 20% to 100% in steps of 5
 void StepOpacity(int step) {
     std::lock_guard lock(g_lock);
     EnsureLayout();
-    g_opacity = float(std::clamp(int(Percent(g_opacity)) + step * 5, 20, 100)) / 100.0f;
+    g_opacity = float(std::clamp(int(settings::Read().touch_opacity) + step * 5, 20, 100)) / 100.0f;
+    game::Opt().touch_controls_opacity = Percent(g_opacity);
     SaveLayout();
 }
 
@@ -2129,6 +2140,7 @@ void ReleaseAll() {
     for (size_t i = 0; i < kButtonCount; i++) g_pressed[i] = 0;
     g_stick_x = g_stick_y = 0.0f;
     input::g_touch_dx = input::g_touch_dy = 0;
+    input::g_dx = input::g_dy = 0;
     g_cursor_down = false;
     g_back_until = 0;
 }

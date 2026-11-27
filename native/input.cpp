@@ -23,6 +23,7 @@
 
 #include "app/app.h"
 #include "common/options.h"
+#include "common/live_settings.h"
 #include "core/log.h"
 #include "host.h"
 #include "stick_input.h"
@@ -97,7 +98,7 @@ std::mutex g_loose_lock;
 Loose g_loose;
 
 // Android's key code as the pad's: a button bit (dpad, start, back, thumbs) or an analog button, -1 for neither
-void LooseKey(int code, int& bit, int& analog) {
+[[maybe_unused]] void LooseKey(int code, int& bit, int& analog) {
     bit = analog = -1;
     switch (code) {
         case 19: bit = 0; break;    // DPAD_UP
@@ -147,9 +148,9 @@ void MergeLoose(Pad& p) {
     p.analog[7] = std::max(p.analog[7], Trigger(l.rt));
     // Android's y is down, the pad's up
     int16_t lx = Axis(l.lx), ly = Axis(-l.ly), rx = Axis(l.rx), ry = Axis(-l.ry);
-    const game::Options& o = game::Opt();
+    const auto o = settings::Read();
     Shape(lx, ly, o.left_deadzone, o.left_sensitivity);
-    Shape(rx, ry, o.right_deadzone, o.right_sensitivity);
+    sticks::Camera(rx, ry, o.right_deadzone, o.right_sensitivity, o.invert_x, o.invert_y);
     sticks::Further(p.lx, lx);
     sticks::Further(p.ly, ly);
     sticks::Further(p.rx, rx);
@@ -161,9 +162,9 @@ void MergeLoose(Pad& p) {
 // would make a slow turn snap to the axes. The game keeps its own dead zone: at 0 and 1 the stick passes as it is,
 // each axis clamped to its range rather than the pair to a circle, as the console's sticks reach the corners.
 void ShapeSticks(Pad& p) {
-    const game::Options& o = game::Opt();
+    const auto o = settings::Read();
     Shape(p.lx, p.ly, o.left_deadzone, o.left_sensitivity);
-    Shape(p.rx, p.ry, o.right_deadzone, o.right_sensitivity);
+    sticks::Camera(p.rx, p.ry, o.right_deadzone, o.right_sensitivity, o.invert_x, o.invert_y);
 }
 
 }  // namespace

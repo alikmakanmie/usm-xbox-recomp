@@ -31,13 +31,13 @@ def main():
         out = Path(temporary)
         compiler = os.environ.get('CXX', 'c++')
         base = [compiler, '-std=c++20', '-O0', '-g0', '-ffunction-sections', '-fdata-sections',
-                '-Inative/compat', '-Isdk/harness/compat', '-Isdk/runtime', '-Isrc', '-Inative',
+                '-Wall', '-Wextra', '-Werror', '-Inative/compat', '-Isdk/harness/compat', '-Isdk/runtime', '-Isrc', '-Inative',
                 '-Ithird_party/SDL/include', '-Igenerated/game']
         end = ['-Wl,--gc-sections', '-pthread']
-        run(*base, '-I' + str(dependency('imgui-src')),
-            '-I' + str(dependency('tomlplusplus-src') / 'include'),
+        run(*base, '-isystem', str(dependency('imgui-src')),
+            '-isystem', str(dependency('tomlplusplus-src') / 'include'),
             'tests/touch_camera_test.cpp', *end, '-o', out / 'touch')
-        for scenario in ('look', 'button', 'merge', 'fixed-pointer', 'pointer', 'reset', 'concurrent-settings', 'concurrent'):
+        for scenario in ('look', 'button', 'merge', 'fixed-pointer', 'pointer', 'reset', 'sensitivity', 'panel', 'concurrent-settings', 'concurrent'):
             run(out / 'touch', scenario)
         run(*base, 'tests/input_camera_test.cpp', *end, '-o', out / 'input')
         run(out / 'input')

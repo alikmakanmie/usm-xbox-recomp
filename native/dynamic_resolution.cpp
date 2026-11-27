@@ -11,6 +11,7 @@
 #include "app/app.h"
 #include "common/menu.h"
 #include "common/options.h"
+#include "common/live_settings.h"
 #include "host.h"
 
 namespace dynres {
@@ -52,8 +53,8 @@ void Change(uint32_t to, bool up, clock::time_point now) {
 }  // namespace
 
 uint32_t Percent() {
-    const game::Options& o = game::Opt();
-    uint32_t base = app::Get().render_percent;
+    const auto o = settings::Read();
+    uint32_t base = o.render_percent;
     if (!o.dynamic_resolution) return base;
     uint32_t lo = std::min(o.dynamic_min_percent, o.dynamic_max_percent), hi = o.dynamic_max_percent;
     uint32_t p = g_percent;
@@ -61,7 +62,7 @@ uint32_t Percent() {
 }
 
 void Frame() {
-    const game::Options& o = game::Opt();
+    const auto o = settings::Read();
     auto now = clock::now();
     auto since = now - g_last;
     g_last = now;

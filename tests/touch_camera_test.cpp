@@ -26,8 +26,9 @@ bool Foreground() { return true; }
 }
 namespace app {
 std::recursive_mutex& UiLock() { static std::recursive_mutex mutex; return mutex; }
-bool MenuOpen() { return false; }
-void ToggleMenu() {}
+bool menu_open = false;
+bool MenuOpen() { return menu_open; }
+void ToggleMenu() { menu_open = !menu_open; }
 bool Capturing() { return false; }
 std::filesystem::path ExeDir() { return std::filesystem::current_path(); }
 }
@@ -137,8 +138,10 @@ int main(int argc, char** argv) {
             while (!start.load()) std::this_thread::yield();
             for (int i = 0; i < 20000; ++i) {
                 std::lock_guard ui(app::UiLock());
-                game::Opt().touch_sensitivity = i % 2 ? 0.5f : 2.0f;
-                game::Opt().invert_mouse = i % 2;
+                auto value = settings::Read();
+                value.touch_sensitivity = i % 2 ? 0.5f : 2.0f;
+                value.invert_y = i % 2;
+                settings::live.Write(value);
             }
         });
         SDL_Event event{};
@@ -160,6 +163,43 @@ int main(int argc, char** argv) {
         p = {};
         Apply(0, p);
         assert(p.rx == 0 && p.ry == 0);
+    } else if (scenario == "sensitivity") {
+        auto value = settings::Read();
+        const auto original = p;
+        value.touch_sensitivity = 0.5f;
+        settings::live.Write(value);
+        p = {}; Apply(0, p);
+        assert(p.rx > 9577 && p.rx < original.rx && p.ry > 9577 && p.ry < original.ry);
+        value.touch_sensitivity = 2;
+        value.right_sensitivity = 0.25f; // physical setting must not shape touch
+        settings::live.Write(value);
+        p = {}; Apply(0, p);
+        assert(p.rx > original.rx && p.ry > original.ry);
+        value.invert_x = value.invert_y = true;
+        settings::live.Write(value);
+        p = {}; Apply(0, p);
+        assert(p.rx < -9577 && p.ry < -9577);
+        FingerUp(87);
+        p = {}; Apply(0, p);
+        assert(p.rx == 0 && p.ry == 0);
+    } else if (scenario == "panel") {
+        app::menu_open = true;
+        p = {}; Apply(0, p);
+        assert(p.rx == 0 && p.ry == 0 && p.lx == 0 && p.ly == 0);
+        ReleaseAll();
+        SDL_Event e{};
+        e.type = SDL_EVENT_FINGER_DOWN;
+        e.tfinger.fingerID = 901;
+        e.tfinger.x = .6f; e.tfinger.y = .3f;
+        assert(!OnEvent(e)); // ImGui owns the full lifecycle
+        e.type = SDL_EVENT_FINGER_MOTION;
+        assert(!OnEvent(e));
+        e.type = SDL_EVENT_FINGER_UP;
+        assert(!OnEvent(e));
+        assert(g_fingers.empty());
+        app::menu_open = false;
+        p = {}; Apply(0, p);
+        assert(p.rx == 0 && p.ry == 0 && p.lx == 0 && p.ly == 0);
     } else if (scenario == "concurrent") {
         ReleaseAll();
         auto poller = [] { for (int i = 0; i < 1000; ++i) { input::Pad q; Apply(0, q); } };

@@ -28,6 +28,7 @@
 #include "app/app.h"
 #include "common/aspect.h"
 #include "common/options.h"
+#include "common/live_settings.h"
 #include "core/log.h"
 #include "d3d/gpu_frame.h"
 #include "gpu/backend.h"
@@ -1331,6 +1332,7 @@ private:
     std::vector<VkImage> swap_images_;
     std::vector<VkImageView> swap_views_;
     std::vector<VkSemaphore> swap_done_;
+    settings::Values settings_ = settings::Read(); // render-thread snapshot, latched between frames
     bool vsync_ = true;
     bool capture_enabled_ = false, capture_supported_ = false;
     uint64_t capture_frame_ = 0;
@@ -1558,6 +1560,7 @@ bool VulkanBackend::CreateDevice() {
     }
     feats_ = {};
     feats_.samplerAnisotropy = f2.features.samplerAnisotropy;
+    settings::max_aniso.store(feats_.samplerAnisotropy ? uint32_t(props_.limits.maxSamplerAnisotropy) : 1u);
     feats_.fillModeNonSolid = f2.features.fillModeNonSolid;
     feats_.textureCompressionBC = f2.features.textureCompressionBC;
     bc_ = feats_.textureCompressionBC;
@@ -1660,11 +1663,13 @@ bool VulkanBackend::CreateSwapchain() {
         }
     }
     if (w <= 0 || h <= 0) return false;
-    vsync_ = app::Get().vsync;
+    vsync_ = settings_.vsync;
     uint32_t pn = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(pd_, surface_, &pn, nullptr);
     std::vector<VkPresentModeKHR> modes(pn);
     vkGetPhysicalDeviceSurfacePresentModesKHR(pd_, surface_, &pn, modes.data());
+    settings::vsync_optional.store(std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != modes.end() ||
+                                   std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.end());
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
     if (!vsync_) {
         for (VkPresentModeKHR m : {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR})
@@ -2567,9 +2572,10 @@ VkSampler VulkanBackend::StageSampler(const State& s, int i, const DrawTextures&
     sd.mipmapMode = mip == kTexfLinear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     bool anisotropic = min == kTexfAnisotropic || mag == kTexfAnisotropic;
     uint32_t an = anisotropic ? std::max<uint32_t>(t[kTssMaxAnisotropy], 1) : 1;
-    uint32_t aniso = app::Get().aniso;
+    uint32_t aniso = settings_.aniso;
     bool mipped = mip && stages.levels[i] > 1;
-    if (aniso && lin(min) && mipped && !stages.info[i].shadow) an = aniso;
+    if (aniso == 1) an = 1; // explicit Off; zero preserves legacy guest default
+    if (aniso > 1 && lin(min) && mipped && !stages.info[i].shadow) an = aniso;
     if (an > 1 && feats_.samplerAnisotropy) {
         sd.anisotropyEnable = VK_TRUE;
         sd.maxAnisotropy = std::min(float(an), props_.limits.maxSamplerAnisotropy);
@@ -3138,7 +3144,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     DrawTextures stages;
     if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) { g_vulkan_last_draw_status = 4; return; }
-    if (!game::Opt().bloom && GlowComposite(s, stages)) { g_vulkan_last_draw_status = 5; return; }
+    if (!settings_.bloom && GlowComposite(s, stages)) { g_vulkan_last_draw_status = 5; return; }
     PixelKey pk = MakePixelKey(s, stages.info);
     if (s.vs_handle == 0x144u) {
         if (s.tss[0][kTssColorOp] <= 1) {
@@ -4114,7 +4120,7 @@ bool VulkanBackend::AcquireImage(uint32_t& index) {
     int w, h;
     host::WindowPixels(w, h);
     if (!swap_ || swap_stale_ || uint32_t(w) != swap_extent_.width || uint32_t(h) != swap_extent_.height ||
-        app::Get().vsync != vsync_) {
+        settings_.vsync != vsync_) {
         if (!CreateSwapchain()) return false;
     }
     // a bounded wait: a window Android is taking away may never hand an image back
@@ -4150,14 +4156,14 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     float aspect = game::Aspect();
     float w = float(swap_extent_.width), h = float(swap_extent_.height);
     float vw = std::min(w, h * aspect), vh = vw / aspect;
-    uint32_t filter = std::min(game::Opt().screen_filter, 8u);
+    uint32_t filter = std::min(settings_.screen_filter, 8u);
     uint32_t crt = filter <= 2 ? filter : 0;
-    bool fxaa = game::Opt().anti_aliasing == 1, ssaa = game::Opt().anti_aliasing == 2;
-    bool post = game::Opt().hdr || fxaa;
+    bool fxaa = settings_.anti_aliasing == 1, ssaa = settings_.anti_aliasing == 2;
+    bool post = settings_.hdr || fxaa;
     // opts.z: the taps a side over each screen pixel, 2 averaging SSAA's samples
     float c[24] = {0, 0, 1, 1, gamma_ ? 1.0f : 0.0f, 0, ssaa ? 2.0f : 1.0f, 1};
     { static int _gm = 0; if (_gm++ < 3) { LOGE("vulkan: gamma_=%d filter=%u post=%d", (int)gamma_, filter, (int)post); } }
-    c[20] = game::Opt().hdr ? 1.0f : 0.0f;
+    c[20] = settings_.hdr ? 1.0f : 0.0f;
     c[21] = fxaa ? 1.0f : 0.0f;
     if (t) {
         // a texel of the frame, seconds that wrap before a float loses them, the colour look (4 vibrant on)
@@ -4366,6 +4372,7 @@ void VulkanBackend::ReleaseOldTextures() {
 }
 
 void VulkanBackend::ApplySettings() {
+    settings_ = settings::Read();
     float want = app::RenderScale(guest_h_);
     if (std::fabs(want - scale_) <= 1e-4f) return;
     Submit(true, false);

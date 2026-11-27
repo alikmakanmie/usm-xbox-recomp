@@ -1,4 +1,4 @@
-// the cheats panel, on the touch controls' gear button or F10
+// Live settings and the existing cheats panel, on the touch controls' gear button or F10
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -22,6 +22,7 @@
 #include "common/menu.h"
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
+#include "common/settings_bridge.h"
 #include "common/translations.h"
 #include "game/weapons.h"
 
@@ -50,6 +51,7 @@ const char* SkinName();
 void StepSkin(int step);
 const char* StickModeName();
 void StepStickMode(int step);
+void ReleaseAll();
 }  // namespace touch
 
 // native/dynamic_resolution.cpp: the render resolution in use, percent of the screen's
@@ -64,7 +66,7 @@ void CheckForUpdates();
 
 namespace app {
 
-Settings DefaultSettings();  // native/main.cpp: a phone's first run, unlimited frame rate and vsync off
+Settings DefaultSettings();  // native/main.cpp: safe 30 FPS, vsync on
 
 namespace {
 
@@ -108,7 +110,7 @@ constexpr uint32_t kAudioOutputs[] = {audio::kOutputAuto, audio::kOutputMono, au
 const char* const kAudioOutputNames[] = {"AUTOMATIC", "MONO", "2.0 STEREO", "5.1 SURROUND"};
 const char* const kLanguageNames[] = {"ENGLISH", "FRENCH", "GERMAN", "ITALIAN", "SPANISH",
                                       "INDONESIAN"};  // as game::kLanguages
-constexpr uint32_t kFpsCaps[] = {30, 60, 75, 90, 120, 144, 165, 240, 360, kFpsCapRefresh, 0};
+constexpr uint32_t kFpsCaps[] = {30};
 
 int StepIndex(int index, int step, int count) {
     if (count <= 0) return 0;
@@ -237,6 +239,7 @@ void Flip(bool& on, int step) {
 
 // applies and saves
 void Changed() {
+    settings::Publish();
     audio::SetOutputMode(game::Opt().audio_output);
     Save();
 }
@@ -255,29 +258,13 @@ using rows::Row;
 
 // the recomp's settings in pages of their own, grouped within; the game's options menu shows the headings too
 constexpr Row kGraphicsRows[] = {
-    {Kind::Heading, -1, "DISPLAY"},
-    {Kind::Value, kRenderResolution, "RENDER RESOLUTION"},
-    {Kind::Value, kFov, "FIELD OF VIEW"},
-    {Kind::Value, kViewmodelFov, "VIEWMODEL FIELD OF VIEW"},
-    {Kind::Value, kFmvScale, "FMV SCALE"},
-    {Kind::Value, kScreenFilter, "SCREEN FILTER"},
-    {Kind::Heading, -1, "PERFORMANCE"},
+    {Kind::Value, kRenderResolution, "RESOLUTION SCALE"},
     {Kind::Value, kVsync, "VERTICAL SYNC"},
-    {Kind::Value, kMaxFps, "MAX FRAME RATE"},
+    {Kind::Value, kMaxFps, "FRAME RATE (SAFE)"},
     {Kind::Value, kFpsCounter, "FPS COUNTER"},
-    {Kind::Value, kDynamicRes, "DYNAMIC RESOLUTION"},
-    {Kind::Value, kDynamicTarget, "TARGET FRAME RATE"},
-    {Kind::Value, kDynamicMin, "MIN RESOLUTION"},
-    {Kind::Value, kDynamicMax, "MAX RESOLUTION"},
-    {Kind::Value, kDynamicHold, "HOLD BEFORE RAISING"},
-    {Kind::Heading, -1, "QUALITY"},
     {Kind::Value, kAniso, "ANISOTROPIC FILTERING"},
-    {Kind::Value, kDrawDistance, "DRAW DISTANCE"},
-    {Kind::Value, kReloadBlur, "RELOAD BLUR"},
-    {Kind::Value, kBloom, "BLOOM"},
-    {Kind::Value, kFog, "FOG"},
     {Kind::Value, kAntiAliasing, "ANTI-ALIASING"},
-    {Kind::Value, kHdr, "HDR"},
+    {Kind::Value, kScreenFilter, "SCREEN FILTER"},
 };
 
 constexpr Row kTouchRows[] = {
@@ -437,7 +424,7 @@ bool StepDisplayRow(int id, int step, Settings& s, char (&text)[64]) {
     switch (id) {
         case kRenderResolution: {
             // 20% to 200% in steps of 5; greyed while the dynamic resolution has it, which it shows as it is now
-            if (step) s.render_percent = uint32_t(StepRange(int(s.render_percent), 20, 200, 5, step));
+            if (step) s.render_percent = uint32_t(StepRange(int(s.render_percent), 50, 125, 5, step));
             PercentText(o.dynamic_resolution ? dynres::Percent() : s.render_percent, text);
             return true;
         }
@@ -693,26 +680,32 @@ void RestoreDefaults(int page) {
         input::ResetBindings();
         return;
     }
-    game::Options keep = o;
-    Get() = DefaultSettings();
-    o = game::Options{};
-    o.mouse_sensitivity = keep.mouse_sensitivity;
-    o.invert_mouse = keep.invert_mouse;
-    o.hold_aim = keep.hold_aim;
-    o.walk_speed = keep.walk_speed;
-    o.keys = keep.keys;
-    // the cheats page has its own defaults
-    o.infinite_ammo = keep.infinite_ammo;
-    o.rapid_fire = keep.rapid_fire;
-    o.no_recoil = keep.no_recoil;
-    o.game_speed = keep.game_speed;
-    o.god_mode = keep.god_mode;
-    o.one_hit_kill = keep.one_hit_kill;
-    o.infinite_grenades = keep.infinite_grenades;
-    o.unlock_levels = keep.unlock_levels;
-    o.unlock_black_ops = keep.unlock_black_ops;
-    o.esp = keep.esp;
-    o.aimbot = keep.aimbot;
+    // Reset only the selected category; preserve layout, language, cheats and the other category.
+    auto v = settings::Read();
+    const settings::Values defaults;
+    if (page == 0) {
+        auto keep = v;
+        v = defaults;
+        v.mouse_sensitivity = keep.mouse_sensitivity;
+        v.invert_mouse = keep.invert_mouse;
+        v.touch_sensitivity = keep.touch_sensitivity;
+        v.right_sensitivity = keep.right_sensitivity;
+        v.left_sensitivity = keep.left_sensitivity;
+        v.left_deadzone = keep.left_deadzone;
+        v.right_deadzone = keep.right_deadzone;
+        v.invert_x = keep.invert_x;
+        v.invert_y = keep.invert_y;
+        v.touch_visible = keep.touch_visible;
+        v.touch_opacity = keep.touch_opacity;
+    } else if (page == kTouchPage) {
+        v.touch_sensitivity = defaults.touch_sensitivity;
+        v.right_sensitivity = defaults.right_sensitivity;
+        v.right_deadzone = defaults.right_deadzone;
+        v.invert_x = v.invert_y = false;
+        v.touch_visible = defaults.touch_visible;
+        v.touch_opacity = defaults.touch_opacity;
+    } else return;
+    settings::Stage(v);
     Changed();
 }
 
@@ -722,7 +715,7 @@ int g_capture_slot = 0;  // its box: 0 the key, 1 the alternate
 int g_hovered_box = -1;  // the box under the mouse or focused with a key in it, this frame
 bool g_capture_armed = false;
 int g_capture_done = 0;  // frame of the last bind, the key that bound must not start another
-int g_page = kCheatsPage;
+int g_page = 0;
 // the action's key and its alternate as their boxes show them, the alternate blank when there is none
 std::vector<std::string> KeyBoxes(size_t action) {
     std::string keys = input::Binding(action);
@@ -880,18 +873,18 @@ void DrawTitle(const char* caption) {
 void DrawFooter(float em) {
     ImGui::Separator();
     ImGui::PushStyleColor(ImGuiCol_Text, kDim);
-    const char* hint = "";
+    const char* hint = "Changes apply live and save automatically.";
     if (g_capture >= 0) hint = "Press a key or mouse button to bind, Escape cancels";
     else if (g_page == kKeyboardPage && g_hovered_box >= 0) hint = "Right click or Delete clears the key";
     else if (g_page == kCheatsPage) hint = "A weapon replaces the one not in hand, gold names are held";
     ImGui::TextUnformatted(Ui(hint, false).c_str());
     ImGui::PopStyleColor();
-    float bw = em * 8;
+    float bw = em * 11;
     float buttons_pad = ImGui::GetContentRegionAvail().x - bw * 2 - ImGui::GetStyle().ItemSpacing.x;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(buttons_pad, 0.0f));
-    if (ImGui::Button(Ui("Back", false).c_str(), ImVec2(bw, 0))) ToggleMenu();
+    if (ImGui::Button(Ui("Close", false).c_str(), ImVec2(bw, 0))) ToggleMenu();
     ImGui::SameLine();
-    if (ImGui::Button(Ui("Defaults", false).c_str(), ImVec2(bw, 0))) Defaults();
+    if (ImGui::Button(Ui("Reset to Defaults", false).c_str(), ImVec2(bw, 0))) Defaults();
 }
 
 // in the rows' child: a finger dragged up or down scrolls them as a phone's lists do, then glides a little when it
@@ -924,20 +917,104 @@ void DragScroll(float em) {
     glide *= std::max(0.0f, 1.0f - kFriction * io.DeltaTime);
 }
 
+void DrawLiveSettings() {
+    auto v = settings::Read();
+    bool changed = false;
+    ImGui::PushItemWidth(-1);
+    if (g_page == 0) {
+        Section("GRAPHICS");
+        ImGui::TextUnformatted("Resolution scale");
+        int percent = int(v.render_percent);
+        if (ImGui::SliderInt("##resolution", &percent, 50, 125, "%d%%", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
+            // Keyboard/gamepad tweaks advance one scale step instead of rounding back to rest.
+            if (GImGui->ActiveIdSource != ImGuiInputSource_Mouse && percent != int(v.render_percent))
+                percent = int(v.render_percent) + (percent > int(v.render_percent) ? 5 : -5);
+            v.render_percent = uint32_t(std::clamp((percent + 2) / 5 * 5, 50, 125));
+            v.dynamic_resolution = false;
+            changed = true;
+        }
+        if (v.dynamic_resolution) ImGui::TextUnformatted("Dynamic config active; moving scale selects fixed resolution.");
+        const char* afNames[] = {"Off", "2x AF", "4x AF", "8x AF", "16x AF", "Game default"};
+        const uint32_t afValues[] = {1, 2, 4, 8, 16, 0};
+        uint32_t limit = settings::max_aniso.load();
+        int selected = 0;
+        for (int i = 0; i < 6; ++i) if (afValues[i] == (v.aniso > 1 ? std::min(v.aniso, limit) : v.aniso)) selected = i;
+        ImGui::Text("Anisotropic filtering (device max %ux)", limit);
+        if (limit <= 1) ImGui::TextUnformatted("Anisotropic filtering unsupported by device");
+        else if (ImGui::BeginCombo("##af", afNames[selected])) {
+            for (int i = 0; i < 6; ++i) {
+                if (afValues[i] > limit) continue;
+                if (ImGui::Selectable(afNames[i], selected == i)) { v.aniso = afValues[i]; changed = true; }
+            }
+            ImGui::EndCombo();
+        }
+        if (settings::vsync_optional.load()) changed |= ImGui::Checkbox("VSync", &v.vsync);
+        else ImGui::TextUnformatted("VSync: required by surface (FIFO)");
+        ImGui::TextUnformatted("Frame rate: 30 FPS (safe game/movie timing)");
+        changed |= ImGui::Checkbox("Show FPS counter", &v.fps_counter);
+        ImGui::TextUnformatted("Anti-aliasing");
+        const char* aaNames[] = {"Off", "FXAA", "SSAA 2x (legacy config)"};
+        if (ImGui::BeginCombo("##aa", aaNames[v.anti_aliasing])) {
+            for (uint32_t i = 0; i < 2; ++i)
+                if (ImGui::Selectable(aaNames[i], v.anti_aliasing == i)) { v.anti_aliasing = i; changed = true; }
+            ImGui::EndCombo();
+        }
+        ImGui::TextUnformatted("Screen filter");
+        if (ImGui::BeginCombo("##filter", kScreenFilterNames[v.screen_filter])) {
+            for (uint32_t i = 0; i < std::size(kScreenFilterNames); ++i)
+                if (ImGui::Selectable(kScreenFilterNames[i], v.screen_filter == i)) { v.screen_filter = i; changed = true; }
+            ImGui::EndCombo();
+        }
+    } else {
+        Section("CAMERA / CONTROLS");
+#ifdef __ANDROID__
+        ImGui::TextUnformatted("Touch camera sensitivity");
+        changed |= ImGui::SliderFloat("##touch", &v.touch_sensitivity, 0.25f, 3.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+#endif
+        ImGui::TextUnformatted("Gamepad right-stick sensitivity");
+        changed |= ImGui::SliderFloat("##gamepad", &v.right_sensitivity, 0.25f, 3.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+        ImGui::TextUnformatted("Gamepad camera deadzone (per source)");
+        int deadzone = int(v.right_deadzone);
+        if (ImGui::SliderInt("##deadzone", &deadzone, 0, 30, "%d%%", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
+            v.right_deadzone = uint32_t(deadzone); changed = true;
+        }
+        ImGui::TextUnformatted("0% preserves the game's own stick threshold.");
+        changed |= ImGui::Checkbox("Invert camera X", &v.invert_x);
+        changed |= ImGui::Checkbox("Invert camera Y", &v.invert_y);
+#ifdef __ANDROID__
+        changed |= ImGui::Checkbox("Show touch controls", &v.touch_visible);
+        ImGui::TextUnformatted("Touch controls opacity (gear remains accessible)");
+        int opacity = int(v.touch_opacity);
+        if (ImGui::SliderInt("##opacity", &opacity, 20, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
+            v.touch_opacity = uint32_t(opacity); changed = true;
+        }
+#endif
+    }
+    ImGui::PopItemWidth();
+    if (changed) { settings::Stage(settings::Validate(v)); Changed(); }
+}
+
 void DrawPanel() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     float em = ImGui::GetFontSize();
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(em * 50, em * 32), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(std::min(em * 50, vp->WorkSize.x * 0.94f),
+                                  std::min(em * 36, vp->WorkSize.y * 0.94f)), ImGuiCond_Always);
     for (const auto& [col, color] : kPanelColors) ImGui::PushStyleColor(col, color);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em * 1.6f, em * 1.2f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(em * 0.6f, em * 0.5f));
     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
                                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar;
     if (ImGui::Begin("##settings", nullptr, kFlags)) {
-        DrawTitle("CHEATS");
+        DrawTitle("IN-GAME SETTINGS");
+        if (ImGui::Button("Graphics")) g_page = 0;
+        ImGui::SameLine();
+        if (ImGui::Button("Camera / Controls")) g_page = kTouchPage;
+        ImGui::SameLine();
+        if (ImGui::Button("Cheats")) g_page = kCheatsPage;
         ImGui::Separator();
         float footer = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetFrameHeightWithSpacing() + em;
         // a scrollbar a thumb can take, not the desktop's thin one
@@ -945,16 +1022,17 @@ void DrawPanel() {
         ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarRounding, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, em * 2.5f);
         ImGui::BeginChild("##rows", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
-        DragScroll(em);
+        if (g_page == kCheatsPage) DragScroll(em);
         g_hovered_box = -1;
-        DrawRows(g_page);
+        if (g_page == kCheatsPage) DrawRows(g_page);
+        else DrawLiveSettings();
         if (g_page == kCheatsPage) DrawWeapons();
         ImGui::EndChild();
         ImGui::PopStyleVar(3);
         DrawFooter(em);
     }
     ImGui::End();
-    ImGui::PopStyleVar(4);
+    ImGui::PopStyleVar(5);
     ImGui::PopStyleColor(int(std::size(kPanelColors)));
 }
 
@@ -983,16 +1061,7 @@ void PaceAt(uint32_t cap) {
 
 }  // namespace
 
-void PaceFrame() {
-    if (Get().fps_cap != kFpsCapRefresh) {
-        Pace();
-        return;
-    }
-    // a few under, so a variable refresh display stays in its range and vsync never waits a whole refresh
-    constexpr uint32_t kRefreshMargin = 3;
-    uint32_t rate = RefreshRate();
-    PaceAt(rate > kRefreshMargin ? rate - kRefreshMargin : 0);
-}
+void PaceFrame() { Pace(); }
 
 const rows::Row* rows::Page(int page, size_t* count) {
     if (page == kKeyboardPage) {
@@ -1025,6 +1094,7 @@ const rows::Row* rows::Controller(size_t* count) {
 }
 
 std::string rows::Value(const Row& row, int step) {
+    std::lock_guard lock(UiLock());
     if (row.kind == Kind::Bind) return KeyText(input::Binding(size_t(row.id)));
     if (row.id == kCredit) {
         // a step on a link opens it
@@ -1036,7 +1106,7 @@ std::string rows::Value(const Row& row, int step) {
     return RowText(row.id, step);
 }
 
-void rows::Defaults(int page) { RestoreDefaults(page); }
+void rows::Defaults(int page) { std::lock_guard lock(UiLock()); RestoreDefaults(page); }
 
 // the recomp's own pages share one set of defaults, too much to undo from one of them
 bool rows::Restorable(int page) { return page == kKeyboardPage || page == kCheatsPage; }
@@ -1044,7 +1114,7 @@ bool rows::Restorable(int page) { return page == kKeyboardPage || page == kCheat
 // the dynamic resolution's rows while it is on, RENDER RESOLUTION while it is off
 bool rows::Enabled(const Row& row) {
     if (row.kind != Kind::Value) return true;
-    bool dynamic = game::Opt().dynamic_resolution;
+    bool dynamic = settings::Read().dynamic_resolution;
     switch (row.id) {
         case kRenderResolution: return !dynamic;
         case kDynamicTarget:
@@ -1065,6 +1135,8 @@ bool MenuOpen() { return g_open.load(std::memory_order_relaxed); }
 bool Capturing() { return g_capture >= 0; }
 
 void ToggleMenu() {
+    std::lock_guard lock(UiLock());
+    touch::ReleaseAll();
     bool open = !MenuOpen();
     g_open.store(open, std::memory_order_relaxed);
     g_capture = -1;
@@ -1079,6 +1151,15 @@ void DrawUi(double fps) {
     io.KeyRepeatRate = 0.1f;  // held arrows step ten times a second, ImGui's twenty is too fast for settings
     // scale the font with the output height
     io.FontGlobalScale = std::max(1.0f, io.DisplaySize.y / 720.0f);
+    if (settings::Read().fps_counter) {
+        char counter[32];
+        std::snprintf(counter, sizeof(counter), "%.1f FPS", fps);
+        const ImVec2 size = ImGui::CalcTextSize(counter);
+        const ImVec2 at((io.DisplaySize.x - size.x) * 0.5f, 8.0f);
+        auto* draw = ImGui::GetBackgroundDrawList();
+        draw->AddRectFilled(ImVec2(at.x - 5, at.y - 3), ImVec2(at.x + size.x + 5, at.y + size.y + 3), IM_COL32(0,0,0,160));
+        draw->AddText(at, IM_COL32(255,255,255,255), counter);
+    }
     if (MenuOpen()) {
         PollCapture();
         DrawPanel();

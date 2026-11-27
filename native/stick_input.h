@@ -31,4 +31,11 @@ inline void Shape(int16_t& x, int16_t& y, uint32_t deadzone, float sensitivity) 
     y = Axis(fy * scale);
 }
 
+// Invert each source before merging; saturate -(-32768) safely.
+inline void Camera(int16_t& x, int16_t& y, uint32_t deadzone, float sensitivity, bool invert_x, bool invert_y) {
+    Shape(x, y, deadzone, sensitivity);
+    if (invert_x) x = int16_t(std::clamp(-int(x), -32768, 32767));
+    if (invert_y) y = int16_t(std::clamp(-int(y), -32768, 32767));
+}
+
 }  // namespace input::sticks

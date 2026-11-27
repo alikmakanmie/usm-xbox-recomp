@@ -35,6 +35,8 @@
 #include "app/app.h"
 #include "build_info.h"
 #include "common/options.h"
+#include "common/settings_config.h"
+#include "common/settings_bridge.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "host.h"
@@ -167,6 +169,7 @@ toml::table Table() {
         else t.insert(o.key, int64_t(*o.value));
     }
     if (kGame.save) kGame.save(&t);
+    settings::Encode(t, settings::Read());
     return t;
 }
 
@@ -197,11 +200,13 @@ Settings& Get() {
 }
 
 void Load() {
+    std::lock_guard lock(UiLock());
     Settings& s = Get();
     toml::table t;
     try {
         t = toml::parse_file(File().string());
     } catch (...) {
+        settings::Publish();
         return;
     }
     std::string mode = t["display_mode"].value_or(std::string(kModes[uint32_t(s.display_mode)]));
@@ -220,11 +225,23 @@ void Load() {
         else *o.value = t[o.key].value_or(*o.value);
     }
     if (kGame.load) kGame.load(&t);
+    auto values = settings::Decode(t, settings::Staged());
+    // Preserve existing layout opacity on first migration into the shared config.
+    if (!t.contains("touch_controls_opacity")) {
+        try {
+            const auto layout = toml::parse_file((ExeDir() / "layout.toml").string());
+            const double opacity = layout["opacity"].value_or(0.85);
+            if (std::isfinite(opacity)) values.touch_opacity = uint32_t(std::clamp(opacity, 0.2, 1.0) * 100 + 0.5);
+        } catch (...) {}
+    }
+    if (!t.contains("camera_invert_y")) values.invert_y = values.invert_mouse;
+    settings::Stage(values);
+    settings::Publish();
 }
 
 void Save() {
-    std::ofstream f(File());
-    f << Table() << "\n";
+    std::lock_guard lock(UiLock());
+    if (!settings::WriteFile(File(), Table())) LOGE("settings: write/replace failed");
 }
 
 void LogSettings() {
@@ -271,7 +288,7 @@ bool Widescreen() {
 
 // SSAA renders twice as wide and high, the present averaging each 2x2 back to a pixel
 float RenderScale(uint32_t guest_height) {
-    float ssaa = game::Opt().anti_aliasing == 2 ? 2.0f : 1.0f;
+    float ssaa = settings::Read().anti_aliasing == 2 ? 2.0f : 1.0f;
     float h = Output().height * (dynres::Percent() / 100.0f) * ssaa;
     return guest_height ? std::max(h / guest_height, 0.1f) : 1.0f;
 }
@@ -318,7 +335,7 @@ std::recursive_mutex& UiLock() {
 void Pace() {
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
-    uint32_t cap = Get().fps_cap;
+    uint32_t cap = settings::Read().fps_cap;
     auto now = clock::now();
     if (!cap) {
         next = now;

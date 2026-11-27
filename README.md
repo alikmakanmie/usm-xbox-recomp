@@ -103,7 +103,7 @@ Output:
 app/build/outputs/apk/release/app-release.apk
 ```
 
-Both `arm64-v8a` and `x86_64` are included by default. Version metadata can be supplied with `-PversionCode=<integer>` and `-PversionName=<name>`; the source defaults are `versionCode=47` and `versionName=0.47-beta`.
+Both `arm64-v8a` and `x86_64` are included by default. Version metadata can be supplied with `-PversionCode=<integer>` and `-PversionName=<name>`; the source defaults are `versionCode=48` and `versionName=0.48-beta`.
 
 **Signing:** `assembleRelease` uses the Android debug signing configuration unless `USM_KEYSTORE`, `USM_KEYSTORE_PASSWORD`, `USM_KEY_ALIAS` and `USM_KEY_PASSWORD` are provided. A debug-signed beta is installable but is not a production-key release. Keep keys/passwords outside Git, and retain the same signing key for compatible updates.
 
@@ -145,3 +145,11 @@ This is an unofficial port/recompilation project, not affiliated with or endorse
 This repository is for port/recompilation source, build scripts, tests, documentation and required port support resources. Original copyrighted game assets, original executable binaries such as `default.xbe`, disc images, textures and proprietary game data must not be distributed here. You must provide your own legal copy of the game and generate game-specific sources locally. The APK is an application build, not a copy of the game's data files.
 
 Build outputs, APK/AAB packages, SDK caches, keystores, `local.properties`, captures and game-data directories are excluded from version control. The Gradle wrapper and port UI resources are build/support files, not commercial game data. Third-party components retain their own notices, including those under `sdk/`; this README does not grant rights to the original game.
+
+## 0.48-beta in-game settings
+
+Gear (Android) or F10 (Android/Linux) opens the native settings overlay. Graphics and Camera / Controls apply immediately and save to app storage (`usm.toml`). Linux touch drawing remains disabled. Closing/resetting the panel cancels active touch gestures; game input is blocked while it is open, simulation continues.
+
+Graphics: 50–125% scale, hardware-limited AF (Off/2x/4x/8x/16x, plus legacy Game default), VSync when the surface supports alternatives, FPS counter, FXAA and screen filters. Timing remains locked to safe 30 FPS. Unverified inherited bloom/fog/FOV/draw-distance options are omitted. Camera: separate touch/gamepad sensitivity (0.25–3.00x), physical-stick deadzone (0–30%, before source merging), shared invert X/Y; Android additionally exposes touch visibility/opacity. Each category has its own Reset to Defaults.
+
+Strict config, persistence-failure, input and concurrency tests: `python3 tests/run_settings_tests.py`. ThreadSanitizer: `CXX=clang++ python3 tests/run_settings_tests.py --tsan`. Audit and verification: [IN-GAME-SETTINGS.md](docs/IN-GAME-SETTINGS.md). Real Android device acceptance remains required.

@@ -34,6 +34,9 @@ struct Options {
     float mouse_sensitivity = 1.0f;
     float touch_sensitivity = 1.0f;  // the touch screen's look, apart from the mouse's
     bool invert_mouse = false;
+    bool camera_invert_x = false, camera_invert_y = false;
+    bool touch_controls_visible = true;
+    uint32_t touch_controls_opacity = 85;
     bool hold_aim = true;  // scopes too, keyboard and mouse
     uint32_t fov = 70;  // horizontal degrees on a 4:3 frame, 70 is the game's
     uint32_t viewmodel_fov = 70;  // the gun and arms, the same measure
